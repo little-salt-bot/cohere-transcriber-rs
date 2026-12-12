@@ -124,7 +124,6 @@ pub struct Overlay {
     text_shown_at: Option<Instant>,
     /// Set when the user asked to open settings, so the parent can spawn it once.
     pub open_settings: bool,
-    pub hidden: bool,
     /// The window is placed on the first frame, once the monitor size is known.
     positioned: bool,
 }
@@ -143,7 +142,6 @@ impl Overlay {
             listening_since: None,
             text_shown_at: None,
             open_settings: false,
-            hidden: false,
             positioned: false,
         }
     }
@@ -252,11 +250,6 @@ impl eframe::App for Overlay {
             }
         }
 
-        if self.hidden {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            return;
-        }
-
         // Place the window once, when the monitor size becomes known: the saved
         // position if there is one, otherwise bottom-centre.
         if !self.positioned {
@@ -346,9 +339,9 @@ impl Overlay {
                     .color(egui::Color32::from_rgb(0xE2, 0xE8, 0xF0)),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("–").on_hover_text("Hide overlay").clicked() {
-                    self.hidden = true;
-                }
+                // No hide button yet. Hiding needs somewhere to hide *to*, and the
+                // tray icon is still owed, so a hide button would strand the window
+                // with no way back. It returns with the tray.
                 if ui
                     .small_button("⚙")
                     .on_hover_text("Open Settings")
