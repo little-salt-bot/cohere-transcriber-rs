@@ -21,7 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # ubuntu-24.04 is pinned, not ubuntu-latest: the prebuilt ONNX Runtime needs
+        # GLIBCXX 3.4.31 (GCC 13), and a runner migration would silently change the
+        # glibc/GLIBCXX floor of the published binary.
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 

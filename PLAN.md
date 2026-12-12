@@ -87,6 +87,32 @@ Two ways out, both real work:
 The macOS CI job is `continue-on-error` until then, so a tag can still release Linux
 and Windows artifacts.
 
+## The Linux floor
+
+Measured on the published Linux binary: `GLIBC_2.38`, `GLIBCXX_3.4.31`. Both come
+from the prebuilt ONNX Runtime static library, not from this crate.
+
+What was tried, and why each failed:
+
+| Approach | Result |
+| --- | --- |
+| `x86_64-unknown-linux-musl` | `ort-sys: no prebuilt binaries available for target x86_64-unknown-linux-musl`. ONNX Runtime ships glibc builds only. |
+| zigbuild, glibc 2.17, shared libstdc++ | Link fails: `std::filesystem::_M_append(string_view)`, `std::__once_call`, `std::istream::read` |
+| zigbuild, glibc 2.17, `-static-libstdc++` | Same undefined C++ symbols; zig links libc++, which is ABI-incompatible with ORT's libstdc++ build |
+| Container, `ubuntu:22.04` (GCC 11) | Link fails: `_M_replace_cold` needs GLIBCXX_3.4.31, GCC 11 provides 3.4.29 |
+
+Conclusion: the floor is set by the ONNX Runtime binary. The only way to lower it is
+to build ONNX Runtime from source with an older toolchain (`--disable-coreml` is also
+the macOS fix). That is roughly an hour of build plumbing and a permanent maintenance
+cost on every ORT upgrade. Not done yet.
+
+The CI pins `ubuntu-24.04` instead of `ubuntu-latest` so a runner migration cannot
+silently raise the floor of a published binary.
+
+Note: switching `ort` to `tls-rustls` removed OpenSSL from the build graph entirely.
+`ort`'s default features enable `tls-native`, which pulls `native-tls` -> `openssl-sys`
+for a dependency that only downloads the ONNX Runtime archive at build time.
+
 ## Ceilings worth naming
 
 - Linear resampling has no anti-alias filter. Fine for speech into 16 kHz; `rubato` is
