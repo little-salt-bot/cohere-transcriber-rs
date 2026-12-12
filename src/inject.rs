@@ -19,7 +19,9 @@ use std::time::Duration;
 /// How long the target app gets to read the clipboard before it is restored.
 const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
 
-/// Length above which `auto` prefers paste over typing.
+/// Length above which `auto` prefers paste over typing. Not used on macOS, where
+/// typing is much cheaper.
+#[cfg(not(target_os = "macos"))]
 const PASTE_OVER_LENGTH: usize = 24;
 
 /// macOS types much faster than the other platforms through Quartz, so `auto`
@@ -42,20 +44,27 @@ pub fn choose_method(configured: &str, text: &str) -> Method {
         "keystrokes" => return Method::Keystrokes,
         _ => {}
     }
+    auto_method(text)
+}
 
-    #[cfg(target_os = "macos")]
-    {
-        if text.chars().count() > MACOS_PASTE_OVER_LENGTH {
-            return Method::Paste;
-        }
-        return Method::Keystrokes;
+/// macOS types arbitrary unicode cheaply through Quartz, so it only reaches for
+/// the clipboard on a long burst.
+#[cfg(target_os = "macos")]
+fn auto_method(text: &str) -> Method {
+    if text.chars().count() > MACOS_PASTE_OVER_LENGTH {
+        Method::Paste
+    } else {
+        Method::Keystrokes
     }
+}
 
-    #[cfg(not(target_os = "macos"))]
-    {
-        if text.contains('\n') || !text.is_ascii() || text.chars().count() > PASTE_OVER_LENGTH {
-            return Method::Paste;
-        }
+/// Elsewhere typing is slower and lossier, so longer, multi-line or non-ASCII
+/// text goes through the clipboard.
+#[cfg(not(target_os = "macos"))]
+fn auto_method(text: &str) -> Method {
+    if text.contains('\n') || !text.is_ascii() || text.chars().count() > PASTE_OVER_LENGTH {
+        Method::Paste
+    } else {
         Method::Keystrokes
     }
 }

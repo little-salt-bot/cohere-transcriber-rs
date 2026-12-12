@@ -28,9 +28,13 @@ jobs:
         with:
           components: clippy
 
-      - name: Linux audio headers
+      # libasound2-dev is cpal; libxdo-dev and libxkbcommon-dev are enigo's link
+      # requirements on X11. Without the last two the release link fails on -lxdo.
+      - name: Linux desktop headers
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libxdo-dev libxkbcommon-dev
 
       # The prebuilt ONNX Runtime is compiled against macOS 13.4. Without this the
       # linker warns "built for newer macOS version (13.4) than being linked (11.0)"
