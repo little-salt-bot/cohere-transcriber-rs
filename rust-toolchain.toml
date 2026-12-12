@@ -1,0 +1,7 @@
+# Pinned so CI and a local checkout run the same compiler. Floating `stable` let a
+# newer clippy lint (chunks_exact) fail a build that passed locally on an older
+# toolchain, and `cargo clippy -D warnings` turns that drift into a red build.
+# Raise this deliberately, with the lint fixes that come with it.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

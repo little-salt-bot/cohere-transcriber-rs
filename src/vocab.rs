@@ -33,9 +33,11 @@ impl Vocab {
             if hex.len() % 2 != 0 {
                 anyhow::bail!("vocab line {} is not whole bytes: {hex:?}", index + 1);
             }
-            let mut bytes = Vec::with_capacity(hex.len() / 2);
-            for pair in hex.as_bytes().chunks_exact(2) {
-                let pair = std::str::from_utf8(pair)?;
+            let raw = hex.as_bytes();
+            let mut bytes = Vec::with_capacity(raw.len() / 2);
+            // Even length is checked above, so i + 2 is always in range.
+            for i in (0..raw.len()).step_by(2) {
+                let pair = std::str::from_utf8(&raw[i..i + 2])?;
                 bytes.push(
                     u8::from_str_radix(pair, 16).with_context(|| {
                         format!("vocab line {} is not hex: {pair:?}", index + 1)
