@@ -16,7 +16,7 @@ the difference is listed here with the reason.
 | M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | owed |
 | M5 | Global hotkeys, IPC control, single instance | `transcriber toggle` drives the running GUI | owed |
 | M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | owed |
-| M7 | Release: signed-off binaries for Linux, Windows, macOS | one press-record-paste cycle per OS | owed |
+| M7 | Release: signed-off binaries for Linux, Windows, macOS | one press-record-paste cycle per OS | Linux and Windows build in CI; macOS blocked (below) |
 
 ## Decisions
 
@@ -60,6 +60,32 @@ generates the expected output for a case list; the Rust test asserts against it.
   (`status`, `start`, `stop`, `toggle`, `cancel`, `reload`).
 - **Model download**: fetch the four artifacts from the
   `dictation-handset-models` release into the config dir, with a progress line.
+
+## macOS build blocker
+
+`cargo build --release` links on Linux and Windows. On the GitHub macOS runner it
+fails at link time:
+
+```text
+Undefined symbols for architecture arm64:
+  "___isPlatformVersionAtLeast", referenced from:
+      onnxruntime::coreml::util::CoreMLVersion() in libort_sys-*.rlib(host_utils.mm.o)
+```
+
+Raising `MACOSX_DEPLOYMENT_TARGET` from 11.0 to 13.4 removed the per-object "built for
+newer macOS" warnings but not the undefined symbol, and 14.0 did not either. The
+symbol comes from ONNX Runtime's static library; compiler-rt normally provides it, so
+the prebuilt archive and the runner's toolchain disagree about where it lives.
+
+Two ways out, both real work:
+
+1. Build ONNX Runtime from source with `--disable-coreml`, so the static library holds
+   no availability checks.
+2. Switch the crate to `ort`'s `load-dynamic` feature and ship `libonnxruntime.dylib`
+   inside the app bundle. Costs the single-binary property.
+
+The macOS CI job is `continue-on-error` until then, so a tag can still release Linux
+and Windows artifacts.
 
 ## Ceilings worth naming
 
