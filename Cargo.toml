@@ -1,0 +1,37 @@
+[package]
+name = "cohere-transcriber-rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Cohere Transcribe desktop dictation in Rust: push-to-talk, on-device inference, text replacement, cross-platform binaries"
+repository = "https://github.com/little-salt-bot/cohere-transcriber-rs"
+default-run = "transcriber"
+
+[[bin]]
+name = "transcriber"
+path = "src/main.rs"
+
+[features]
+# `onnx` pulls ONNX Runtime (a native library fetched at build time). The logic
+# surface — config, replacements, prompting, wav handling — builds without it, so
+# `cargo test --no-default-features` works on a headless box with no download.
+default = ["onnx"]
+onnx = ["dep:ort", "dep:ndarray"]
+audio = ["dep:cpal"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+hound = "3"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ndarray = { version = "0.16", optional = true }
+ort = { version = "2.0.0-rc.15", optional = true, features = ["download-binaries", "ndarray"] }
+cpal = { version = "0.15", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

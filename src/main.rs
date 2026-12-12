@@ -1,0 +1,88 @@
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use cohere_transcriber_rs::{config::Settings, replace::Replacer};
+use std::io::Read;
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "transcriber",
+    version,
+    about = "Cohere Transcribe: on-device dictation with text replacement",
+    long_about = "Rust rebuild of the Cohere Transcribe desktop app.\n\n\
+                  No argument starts the GUI. Subcommands cover the headless paths: \
+                  a one-shot file transcription for checking an install, the \
+                  replacement engine on its own, and the settings file."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Transcribe a WAV file and print the text. No microphone, no injection.
+    Transcribe {
+        wav: PathBuf,
+        /// Override the language for this run.
+        #[arg(long)]
+        language: Option<String>,
+        /// Keep fillers like "uh" (overrides transcript_mode).
+        #[arg(long)]
+        verbatim: bool,
+    },
+    /// Apply the configured replacements to stdin and print the result.
+    Replace,
+    /// Print the settings file path, and create it with defaults when missing.
+    Settings,
+    /// Print the resolved config as JSON.
+    Show,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        None => {
+            anyhow::bail!(
+                "the GUI is not built yet. What is owed is listed in PLAN.md.\n\
+                 Use `transcriber transcribe <file.wav>` to check inference today."
+            );
+        }
+        Some(Command::Transcribe {
+            wav,
+            language,
+            verbatim,
+        }) => {
+            let mut settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
+            if let Some(language) = language {
+                settings.language = language;
+            }
+            if verbatim {
+                settings.transcript_mode = cohere_transcriber_rs::config::TRANSCRIPT_VERBATIM.to_string();
+            }
+            let text = cohere_transcriber_rs::asr::transcribe_file(&wav, &settings)
+                .context("transcription failed")?;
+            let cleaned = Replacer::new(&settings.replacements).apply(&text).text;
+            println!("{cleaned}");
+        }
+        Some(Command::Replace) => {
+            let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let replacer = Replacer::new(&settings.replacements);
+            print!("{}", replacer.apply(input.trim_end_matches('\n')).text);
+        }
+        Some(Command::Settings) => {
+            let path = cohere_transcriber_rs::config::settings_path();
+            if !path.exists() {
+                Settings::default().save(&path)?;
+            }
+            println!("{}", path.display());
+        }
+        Some(Command::Show) => {
+            let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
+            println!("{}", serde_json::to_string_pretty(&settings)?);
+        }
+    }
+    Ok(())
+}

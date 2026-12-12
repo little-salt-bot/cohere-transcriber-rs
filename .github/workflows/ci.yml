@@ -1,0 +1,89 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Linux audio headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Logic only: no ONNX Runtime download, so this passes on any runner.
+      - name: Test without ONNX
+        run: cargo test --no-default-features
+
+      - name: Clippy
+        run: cargo clippy --all-targets --
+
+      # Full build, the artifact a user downloads.
+      - name: Build release
+        run: cargo build --release
+
+      - name: Binary name
+        id: bin
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            echo "path=target/release/transcriber.exe" >> "$GITHUB_OUTPUT"
+            echo "asset=transcriber-${{ runner.os }}-x86_64.exe" >> "$GITHUB_OUTPUT"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            echo "path=target/release/transcriber" >> "$GITHUB_OUTPUT"
+            echo "asset=transcriber-macos-arm64" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=target/release/transcriber" >> "$GITHUB_OUTPUT"
+            echo "asset=transcriber-linux-x86_64" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rename for release
+        shell: bash
+        run: cp "${{ steps.bin.outputs.path }}" "${{ steps.bin.outputs.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.os }}
+          path: ${{ steps.bin.outputs.asset }}
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List assets
+        run: ls -l dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

@@ -1,0 +1,251 @@
+[
+  {
+    "name": "starter rules",
+    "rules": [
+      {
+        "source": "new line",
+        "replacement": "\n",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      },
+      {
+        "source": "new paragraph",
+        "replacement": "\n\n",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      },
+      {
+        "source": "cohere transcribe",
+        "replacement": "Cohere Transcribe",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "first line new line second line new paragraph cohere transcribe is here",
+    "expected": "first line\nsecond line\n\nCohere Transcribe is here"
+  },
+  {
+    "name": "longest phrase wins over its own prefix",
+    "rules": [
+      {
+        "source": "cohere",
+        "replacement": "XX",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      },
+      {
+        "source": "cohere transcribe nano",
+        "replacement": "YY",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "open cohere transcribe nano and cohere too",
+    "expected": "open YY and XX too"
+  },
+  {
+    "name": "whole word off matches inside a word",
+    "rules": [
+      {
+        "source": "conf",
+        "replacement": "config",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": false,
+        "is_regex": false
+      }
+    ],
+    "input": "conf and conference",
+    "expected": "config and configerence"
+  },
+  {
+    "name": "whole word on leaves compounds alone",
+    "rules": [
+      {
+        "source": "conf",
+        "replacement": "config",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "conf and conference",
+    "expected": "config and conference"
+  },
+  {
+    "name": "case sensitive only fires on exact case",
+    "rules": [
+      {
+        "source": "API",
+        "replacement": "interface",
+        "enabled": true,
+        "case_sensitive": true,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "the API and the api",
+    "expected": "the interface and the api"
+  },
+  {
+    "name": "case insensitive default fires on both",
+    "rules": [
+      {
+        "source": "API",
+        "replacement": "interface",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "the API and the api",
+    "expected": "the interface and the interface"
+  },
+  {
+    "name": "rules do not feed each other",
+    "rules": [
+      {
+        "source": "alpha",
+        "replacement": "beta",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      },
+      {
+        "source": "beta",
+        "replacement": "gamma",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "alpha beta",
+    "expected": "beta gamma"
+  },
+  {
+    "name": "disabled rule is skipped",
+    "rules": [
+      {
+        "source": "um",
+        "replacement": "",
+        "enabled": false,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      },
+      {
+        "source": "uh",
+        "replacement": "",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "so um and uh",
+    "expected": "so um and "
+  },
+  {
+    "name": "regex drops filler",
+    "rules": [
+      {
+        "source": "\\b(um|uh)\\b,?\\s*",
+        "replacement": "",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": true
+      }
+    ],
+    "input": "So um, I think uh we should ship",
+    "expected": "So I think we should ship"
+  },
+  {
+    "name": "regex group reference",
+    "rules": [
+      {
+        "source": "(\\w+)@(\\w+)",
+        "replacement": "\\2 at \\1",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": true
+      }
+    ],
+    "input": "mail chris@example please",
+    "expected": "mail example at chris please"
+  },
+  {
+    "name": "invalid regex is skipped, text survives",
+    "rules": [
+      {
+        "source": "([unclosed",
+        "replacement": "x",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": true
+      }
+    ],
+    "input": "keep this text",
+    "expected": "keep this text"
+  },
+  {
+    "name": "spaces before a newline are collapsed",
+    "rules": [
+      {
+        "source": "break",
+        "replacement": " \n",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "end here break next",
+    "expected": "end here\nnext"
+  },
+  {
+    "name": "empty rule set is identity",
+    "rules": [],
+    "input": "nothing to do",
+    "expected": "nothing to do"
+  },
+  {
+    "name": "overlapping matches pick the longest",
+    "rules": [
+      {
+        "source": "a b",
+        "replacement": "X",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      },
+      {
+        "source": "b c",
+        "replacement": "Y",
+        "enabled": true,
+        "case_sensitive": false,
+        "whole_word": true,
+        "is_regex": false
+      }
+    ],
+    "input": "a b c",
+    "expected": "X c"
+  }
+]

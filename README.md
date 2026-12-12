@@ -1,0 +1,109 @@
+# cohere-transcriber-rs
+
+The Cohere Transcribe desktop dictation app, rebuilt in Rust.
+
+Press a hotkey, speak, press again. The text is typed into whatever window has focus.
+Everything runs on the machine: no account, no API, no network after the model is
+downloaded once.
+
+This is a port of [`cohere-transcriber`](https://github.com/Na-Cly/cohere-transcriber),
+which is Python and PySide6. The settings file, the replacement rules and the model
+are the same, so a config from the Python app loads here unchanged.
+
+**Status: the engine and the text layer work; the GUI is not built yet.** See
+[PLAN.md](PLAN.md) for exactly what is done and what is owed. The one thing you can
+run today is file transcription:
+
+```bash
+cargo build --release
+./target/release/transcriber transcribe path/to/clip.wav
+```
+
+## What works today
+
+| Piece | State |
+| --- | --- |
+| Settings file, same field names and defaults as `config.py` | done, tested |
+| Replacement engine, same rules and semantics as `replacements.py` | done, differential-tested against the Python engine |
+| Decoder prompt, same ids as `AutoProcessor.apply_transcription_request` | done, tested |
+| Token decode from `assets/vocab.txt` | done, tested |
+| WAV input, any rate or channel count, to 16 kHz mono | done, tested |
+| ONNX inference: features, encoder, cached decoder | done, verified against the Python reference transcript |
+| Microphone capture | owed |
+| Overlay window, tray, settings GUI | owed |
+| Global hotkeys, text injection, IPC, single instance | owed |
+| Postprocess chat pass | owed |
+
+## Requirements
+
+- Rust 1.80 or newer (`rustup` is the easy path).
+- Linux only: `pkg-config` and `libasound2-dev` when building the `audio` feature.
+- About 700 MB of disk for the model graphs, plus 2 GB for `target/`.
+
+## Inference model
+
+The graphs are the ones the Android app already ships and verifies, exported from
+`CohereLabs/cohere-transcribe-2.0-nano`:
+
+| Graph | Input | Output |
+| --- | --- | --- |
+| `features.onnx` | `waveform[1,N]` | `input_features`, `attention_mask` |
+| `encoder_int8.onnx` | features, mask | `encoder_hidden`, `encoder_mask` |
+| `decoder_cached_int8.onnx` | one token, encoder state, 8 cache tensors | logits, 8 cache tensors |
+
+The front end (preemphasis, STFT, mel, log, mean/variance) lives inside
+`features.onnx`, so no DSP is reimplemented in Rust.
+
+## Verified numbers
+
+10.02 s FLEURS clip, 4-core x86 CPU, int8 graphs, ONNX Runtime:
+
+| Stage | Time |
+| --- | --- |
+| features | 0.06 s |
+| encoder | 0.97 s |
+| decoder | 1.64 s, 41 steps |
+
+That is 0.27x real time, and the transcript matches the fp32 `transformers` reference
+character for character.
+
+## Text replacement
+
+Rules live in `settings.json` and are the same six fields the Python app uses:
+`source`, `replacement`, `enabled`, `case_sensitive`, `whole_word`, `is_regex`.
+
+- Literal rules run as one pass, longest phrase first, so `cohere transcribe nano`
+  beats `cohere` and no rule rewrites another rule's output.
+- Regex rules then run in the order you listed them. `\1` and `\g<name>` work, and so
+  does the native `$1`.
+- A rule that fails to compile is skipped, never fatal: a bad rule must not lose a
+  dictation.
+
+Check a rule set without touching a microphone:
+
+```bash
+echo "open cohere transcribe new line done" | ./target/release/transcriber replace
+```
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `failed to load ONNX Runtime` | no prebuilt runtime for this platform | build with `--features onnx` on a supported target, or set `ORT_DYLIB_PATH` |
+| `missing model graphs` | first run has no download yet | see PLAN.md; the download path is not written |
+| `cargo build` fails on `alsa-sys` | missing ALSA headers (Linux) | `sudo apt install pkg-config libasound2-dev` |
+| `unrecognized subcommand` | old binary | `cargo install --path .` |
+
+## Development
+
+```bash
+cargo test --no-default-features    # logic only, no ONNX download
+cargo test                          # everything
+cargo clippy --all-targets
+```
+
+The replacement engine is tested differentially: `scripts/gen_replace_fixtures.py`
+runs the Python implementation over a case list and writes
+`tests/fixtures/replace_cases.json`, which `tests/replace.rs` asserts against. If the
+port drifts, that test fails and prints the input, the expected text and the actual
+text.
