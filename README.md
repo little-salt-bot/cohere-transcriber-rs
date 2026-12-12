@@ -87,6 +87,17 @@ The front end (preemphasis, STFT, mel, log, mean/variance) lives inside
 That is 0.20x real time. The output matches the fp32 `transformers` reference character
 for character, and three consecutive runs produced byte-identical text.
 
+The figure above is from an 8-core machine. Measured on a 4-core i5-4570T with no GPU,
+using the released v0.2.0 binary and 33.05 s of concatenated LibriSpeech audio:
+
+| Run | Wall | Rate |
+| --- | --- | --- |
+| first (includes model load) | 16.90 s | 1.96x real time |
+| second | 13.96 s | 2.37x real time |
+
+Both runs produced the same text. Core count dominates this number, so quote the machine
+with the measurement.
+
 ## Text replacement
 
 Rules live in `settings.json` and are the same six fields the Python app uses:

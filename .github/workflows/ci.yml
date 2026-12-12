@@ -52,27 +52,23 @@ jobs:
       - name: Build release
         run: cargo build --release
 
-      # A green build only proves the exe LINKS. Run it, so a missing or broken
-      # runtime dependency fails the job instead of the user's machine.
-      # --version proves the process starts; `show` exercises the Windows config
-      # path (%APPDATA%); `replace` runs the regex engine on stdin.
-      - name: Windows smoke run
-        if: runner.os == 'Windows'
+      # A green build only proves the binary LINKS. Run it on every platform, so a
+      # missing runtime dependency fails the job instead of a user's machine.
+      # `--version` proves the process starts; `show` exercises the platform config
+      # path; `replace` runs the replacement engine on stdin.
+      - name: Smoke run
         shell: bash
         run: |
-          ./target/release/transcriber.exe --version
-          ./target/release/transcriber.exe show
-          echo "hello world" | ./target/release/transcriber.exe replace
+          bin=target/release/transcriber
+          [ "$RUNNER_OS" = "Windows" ] && bin=target/release/transcriber.exe
+          ./$bin --version
+          ./$bin show
+          echo "hello world" | ./$bin replace
 
-      # macOS gets the same treatment: prove the binary starts, reads its config
-      # and runs the replacement engine, rather than only proving it links.
-      - name: macOS smoke run
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          ./target/release/transcriber --version
-          ./target/release/transcriber show
-          echo "hello world" | ./target/release/transcriber replace
+          # The engine must be deterministic: same input, same output.
+          a=$(echo "Mr. Quilter" | ./$bin replace)
+          b=$(echo "Mr. Quilter" | ./$bin replace)
+          [ "$a" = "$b" ] || { echo "replace is not deterministic"; exit 1; }
 
       # Report what the shipped exe actually imports, so the runtime requirements
       # are measured from the artifact rather than assumed.
