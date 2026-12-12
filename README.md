@@ -16,13 +16,29 @@ run today is file transcription:
 
 ```bash
 cargo build --release
-TRANSCRIBER_MODEL_DIR=/path/to/graphs ./target/release/transcriber transcribe clip.wav
+
+./target/release/transcriber models                    # fetch the graphs, one time
+./target/release/transcriber transcribe clip.wav       # print the text
 TRANSCRIBER_TIMINGS=1 ./target/release/transcriber transcribe clip.wav   # stage times on stderr
 ```
 
-`TRANSCRIBER_MODEL_DIR` points at the folder holding the three `.onnx` files. The
-model download is not written yet, so that variable is how you load graphs you already
-have. `TRANSCRIBER_VOCAB` overrides `assets/vocab.txt` if needed.
+Nothing has to be configured. `transcriber models` downloads the two large graphs
+(about 630 MB) into the platform config directory and checks each against a pinned
+SHA-256:
+
+- Linux `~/.config/cohere-transcriber/models`
+- macOS `~/Library/Application Support/cohere-transcriber/models`
+- Windows `%APPDATA%\cohere-transcriber\models`
+
+The 165 KB front-end graph and the token table are **embedded in the binary**, so they
+need no download and no file beside the executable. `transcribe` runs the same fetch on
+demand, so the step above is optional.
+
+`TRANSCRIBER_MODEL_DIR` overrides the directory when the graphs already exist somewhere,
+for example another model export. `TRANSCRIBER_NO_DOWNLOAD=1` forbids network access;
+a missing graph then fails with an explanation instead of a 630 MB download.
+`TRANSCRIBER_VOCAB` overrides the embedded token table, which is only needed if the
+graphs come from a different model.
 
 ## What works today
 
@@ -34,6 +50,7 @@ have. `TRANSCRIBER_VOCAB` overrides `assets/vocab.txt` if needed.
 | Token decode from `assets/vocab.txt` | done, tested |
 | WAV input, any rate or channel count, to 16 kHz mono | done, tested |
 | ONNX inference: features, encoder, cached decoder | done, verified against the Python reference transcript |
+| Model fetch on demand, SHA-256 pinned, works with no env vars | done |
 | Linux, Windows and macOS binaries from CI | done, on every push and tag. Windows ships as a self-contained zip; all three are executed in CI, not just linked |
 | macOS binary | done, on every push and tag |
 | Microphone capture | owed |

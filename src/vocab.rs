@@ -19,10 +19,10 @@ impl Vocab {
     pub fn from_path(path: &Path) -> Result<Vocab> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        Self::from_str(&text)
+        Self::from_text(&text)
     }
 
-    pub fn from_str(text: &str) -> Result<Vocab> {
+    pub fn from_text(text: &str) -> Result<Vocab> {
         let mut table = Vec::new();
         for (index, line) in text.lines().enumerate() {
             let hex = line.trim();
@@ -81,18 +81,18 @@ mod tests {
     #[test]
     fn decodes_bytes_and_skips_empty_entries() {
         // "hi" then a control token (empty line) then "!" then a space.
-        let vocab = Vocab::from_str("6869\n\n21\n20\n").unwrap();
+        let vocab = Vocab::from_text("6869\n\n21\n20\n").unwrap();
         assert_eq!(vocab.decode(&[0, 1, 2, 3]), "hi!");
     }
 
     #[test]
     fn out_of_range_ids_are_skipped() {
-        let vocab = Vocab::from_str("6869\n").unwrap();
+        let vocab = Vocab::from_text("6869\n").unwrap();
         assert_eq!(vocab.decode(&[999, 0, -4]), "hi");
     }
 
     #[test]
     fn odd_hex_is_an_error() {
-        assert!(Vocab::from_str("686\n").is_err());
+        assert!(Vocab::from_text("686\n").is_err());
     }
 }

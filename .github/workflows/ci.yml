@@ -46,7 +46,7 @@ jobs:
         run: cargo test --no-default-features
 
       - name: Clippy
-        run: cargo clippy --all-targets --
+        run: cargo clippy --all-targets -- -D warnings
 
       # Full build, the artifact a user downloads.
       - name: Build release
@@ -69,6 +69,19 @@ jobs:
           a=$(echo "Mr. Quilter" | ./$bin replace)
           b=$(echo "Mr. Quilter" | ./$bin replace)
           [ "$a" = "$b" ] || { echo "replace is not deterministic"; exit 1; }
+
+          # The model directory must never point at the machine that built the
+          # binary. Downloads are forbidden here so this stays a few seconds.
+          set +e
+          out=$(TRANSCRIBER_NO_DOWNLOAD=1 ./$bin models 2>&1)
+          rc=$?
+          set -e
+          echo "$out"
+          [ "$rc" -ne 0 ] || { echo "models should refuse when downloads are off"; exit 1; }
+          case "$out" in
+            */home/runner*|*/Users/runner*|*cfrybot*)
+              echo "model directory leaks a build-machine path"; exit 1;;
+          esac
 
       # Report what the shipped exe actually imports, so the runtime requirements
       # are measured from the artifact rather than assumed.

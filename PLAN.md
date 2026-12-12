@@ -58,8 +58,12 @@ generates the expected output for a case list; the Rust test asserts against it.
   `global-hotkey`.
 - **IPC**: loopback TCP with the token file, same commands as `transcriber-ctl`
   (`status`, `start`, `stop`, `toggle`, `cancel`, `reload`).
-- **Model download**: fetch the four artifacts from the
-  `dictation-handset-models` release into the config dir, with a progress line.
+- **Model download**: done. `src/models.rs` embeds the 165 KB front-end graph and the
+  token table, then downloads `encoder_int8.onnx` and `decoder_cached_int8.onnx` from the
+  public `dictation-handset-models` `model-v1` release into the platform config
+  directory. Each download is written through a `.part` file and checked against a
+  pinned SHA-256, so a truncated transfer cannot masquerade as a complete graph.
+  `TRANSCRIBER_NO_DOWNLOAD=1` forbids network access.
 
 ## macOS: was blocked, now links
 

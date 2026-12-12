@@ -1,6 +1,6 @@
 [package]
 name = "cohere-transcriber-rs"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Cohere Transcribe desktop dictation in Rust: push-to-talk, on-device inference, text replacement, cross-platform binaries"
@@ -42,6 +42,8 @@ ort = { version = "2.0.0-rc.15", optional = true, default-features = false, feat
     "tls-rustls",
 ] }
 cpal = { version = "0.15", optional = true }
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [profile.release]
 opt-level = 3

@@ -8,6 +8,7 @@
 //! See PLAN.md for what is ported and what is still owed.
 
 pub mod config;
+pub mod models;
 pub mod prompt;
 pub mod replace;
 pub mod vocab;

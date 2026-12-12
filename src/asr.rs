@@ -29,16 +29,14 @@ use crate::prompt;
 use crate::vocab::Vocab;
 use crate::wav;
 
-/// Where the three graphs live. Set this until the model download path exists.
-pub const MODEL_DIR_ENV: &str = "TRANSCRIBER_MODEL_DIR";
+/// Where the three graphs live. See [`crate::models`] for resolution and download.
+pub use crate::models::MODEL_DIR_ENV;
 
-/// Used when `TRANSCRIBER_MODEL_DIR` is unset. The export directory on this box.
-pub const DEFAULT_MODEL_DIR: &str = "/home/cfrybot/onnx-work/onnx";
-
-/// Optional override for `assets/vocab.txt`.
+/// Optional override for the embedded `vocab.txt`. Only needed when the graphs come
+/// from a different model than the one this crate embeds a token table for.
 pub const VOCAB_ENV: &str = "TRANSCRIBER_VOCAB";
 
-const FEATURES_GRAPH: &str = "features.onnx";
+const FEATURES_GRAPH: &str = crate::models::FEATURES_GRAPH;
 const ENCODER_GRAPH: &str = "encoder_int8.onnx";
 const DECODER_GRAPH: &str = "decoder_cached_int8.onnx";
 
@@ -83,8 +81,12 @@ struct Engine {
 
 impl Engine {
     /// Load all three graphs with every core working on a single inference.
+    ///
+    /// Fetches anything missing first, so a fresh install works without the user
+    /// setting a single environment variable.
     fn load() -> Result<Engine> {
-        let dir = model_dir();
+        let dir = crate::models::model_dir();
+        crate::models::ensure(&dir, true)?;
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
@@ -341,21 +343,13 @@ fn argmax(values: &[f32]) -> Option<usize> {
     best.map(|(index, _)| index)
 }
 
-/// `TRANSCRIBER_MODEL_DIR`, or the export directory on this box.
-fn model_dir() -> PathBuf {
-    std::env::var_os(MODEL_DIR_ENV)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL_DIR))
-}
-
-/// Resolve one graph, naming both the env var and the path when it is missing.
+/// Resolve one graph, naming the directory and the remedy when it is missing.
 /// A silent fallback here would look like a working transcription.
 fn graph(dir: &Path, name: &str) -> Result<PathBuf> {
     let path = dir.join(name);
     if !path.is_file() {
         bail!(
-            "missing model graph {}: set {MODEL_DIR_ENV} to the directory holding \
-             {FEATURES_GRAPH}, {ENCODER_GRAPH} and {DECODER_GRAPH} (currently {})",
+            "missing model graph {}: run `transcriber models` to fetch it into {}",
             path.display(),
             dir.display()
         );
@@ -363,8 +357,8 @@ fn graph(dir: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// `TRANSCRIBER_VOCAB`, else `vocab.txt` beside the graphs, else the copy in
-/// `assets/` that ships with the crate.
+/// The token table. Embedded in the binary, so a released build needs no file beside
+/// it. `TRANSCRIBER_VOCAB` overrides it for a model other than the embedded one.
 fn vocab_path() -> Result<PathBuf> {
     if let Some(explicit) = std::env::var_os(VOCAB_ENV) {
         let path = PathBuf::from(explicit);
@@ -377,17 +371,17 @@ fn vocab_path() -> Result<PathBuf> {
         return Ok(path);
     }
 
-    let beside_graphs = model_dir().join("vocab.txt");
-    if beside_graphs.is_file() {
-        return Ok(beside_graphs);
+    // Written next to the graphs on first run so `Vocab::load` has a path to open.
+    let cached = crate::models::model_dir().join("vocab.txt");
+    if cached.is_file() {
+        return Ok(cached);
     }
 
-    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/vocab.txt");
-    if !bundled.is_file() {
-        bail!(
-            "no vocab.txt found: set {VOCAB_ENV}, or place vocab.txt in {}",
-            model_dir().display()
-        );
+    if let Some(parent) = cached.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+        std::fs::write(&cached, crate::models::VOCAB)
+            .with_context(|| format!("writing {}", cached.display()))?;
     }
-    Ok(bundled)
+    Ok(cached)
 }

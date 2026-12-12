@@ -37,6 +37,9 @@ enum Command {
     Settings,
     /// Print the resolved config as JSON.
     Show,
+    /// Download the model graphs and report what is present. Run this once after
+    /// installing; `transcribe` also does it on demand.
+    Models,
 }
 
 fn main() -> Result<()> {
@@ -83,6 +86,11 @@ fn main() -> Result<()> {
         Some(Command::Show) => {
             let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
             println!("{}", serde_json::to_string_pretty(&settings)?);
+        }
+        Some(Command::Models) => {
+            let dir = cohere_transcriber_rs::models::model_dir();
+            cohere_transcriber_rs::models::ensure(&dir, true)?;
+            print!("{}", cohere_transcriber_rs::models::report(&dir)?);
         }
     }
     Ok(())
