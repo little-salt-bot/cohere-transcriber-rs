@@ -16,6 +16,28 @@ pub mod wav;
 #[cfg(feature = "onnx")]
 pub mod asr;
 
+// macOS link fix. The prebuilt ONNX Runtime archive for macOS is compiled against a
+// newer compiler-rt than the one the Rust toolchain links, so its CoreML objects
+// reference `___isPlatformVersionAtLeast` (the Mach-O spelling of the C symbol
+// `__isPlatformVersionAtLeast`) and the link fails with an undefined symbol.
+//
+// Returning 0 reports every version-gated CoreML API as unavailable. That is the
+// correct answer here: this crate links the CPU provider and never registers the
+// CoreML execution provider, so no CoreML code path should ever run.
+//
+// `#[no_mangle]` keeps the symbol out of Rust's mangling and the Mach-O leading
+// underscore yields the exact `___isPlatformVersionAtLeast` the archive wants.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub extern "C" fn __isPlatformVersionAtLeast(
+    _platform: u32,
+    _major: u32,
+    _minor: u32,
+    _subminor: u32,
+) -> i32 {
+    0
+}
+
 #[cfg(not(feature = "onnx"))]
 pub mod asr {
     //! Stub when the crate is built without ONNX Runtime.
