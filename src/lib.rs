@@ -21,6 +21,11 @@ pub mod asr;
 #[cfg(feature = "audio")]
 pub mod audio;
 
+// The permission check opens the default microphone and reads a block, so it needs
+// the same audio stack as capture. Without it there is nothing to probe.
+#[cfg(feature = "audio")]
+pub mod permissions;
+
 #[cfg(feature = "audio")]
 pub mod session;
 

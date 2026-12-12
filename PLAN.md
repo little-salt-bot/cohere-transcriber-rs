@@ -16,6 +16,7 @@ the difference is listed here with the reason.
 | M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | **done** |
 | M5 | Global hotkeys, IPC control, single instance | `transcriber toggle` drives the running GUI | **done** |
 | M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | **done**; the Test button is the only end-to-end check so far |
+| M6.5 | Permission reporting and OS settings links | `transcriber permissions` reports the real state and exits non-zero when not ready | **done**; macOS Accessibility path is unverified on this Linux box |
 | M7 | Release: signed-off binaries for Linux, Windows, macOS | one press-record-paste cycle per OS | All three build and run in CI; see the floor notes below |
 
 ## Decisions
@@ -62,6 +63,15 @@ generates the expected output for a case list; the Rust test asserts against it.
   it over two channels. Linux needs `libgtk-3-dev` and `libayatana-appindicator3-dev`
   at link time, so the feature is opt-in: a headless box and the logic tests never
   build GTK, and the release job passes `--features tray`.
+- **Permissions** (`permissions.py` -> `src/permissions.rs`): the probe opens the
+  default input, builds a stream in the device's own sample format, and reads one
+  block. Reading is the point: opening alone does not exercise (or prompt for)
+  capture on macOS CoreAudio or Linux PipeWire. **No new dependency** — the Windows
+  check shells out to `reg query` for both `ConsentStore` toggles, and the macOS
+  Accessibility check declares `AXIsProcessTrusted` with a plain `extern "C"` against
+  the ApplicationServices framework instead of pulling in objc2. A failure keeps its
+  reason, and a missing device is `Unavailable` rather than `Denied`, because sending
+  a user to a privacy pane does not fix an unplugged microphone.
 - **Postprocess** (`ureq`, already in the tree): `openai` and `anthropic` request
   shapes, ten provider presets, and a plausibility filter that throws away a model
   that answered the dictation instead of cleaning it. Every failure returns the raw

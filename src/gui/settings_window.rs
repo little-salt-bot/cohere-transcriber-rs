@@ -64,6 +64,11 @@ pub struct SettingsApp {
     ai_test_rx: Option<Receiver<Result<String, String>>>,
     ai_test_outcome: Option<Result<String, String>>,
     ai_test_sample: String,
+    /// Last permission report. `None` until the Permissions tab has been visited,
+    /// because the probe takes about a second and most sessions never look.
+    perm_report: Option<cohere_transcriber_rs::permissions::PermissionReport>,
+    /// In-flight probe or permission request.
+    perm_rx: Option<Receiver<cohere_transcriber_rs::permissions::PermissionReport>>,
 }
 
 impl SettingsApp {
@@ -90,6 +95,8 @@ impl SettingsApp {
             ai_test_rx: None,
             ai_test_outcome: None,
             ai_test_sample: "so i think we should ship it on friday right".to_string(),
+            perm_report: None,
+            perm_rx: None,
         }
     }
 
@@ -135,6 +142,12 @@ impl eframe::App for SettingsApp {
         // frame clock running while one is outstanding.
         if self.ai_test_rx.is_some() {
             self.poll_ai_test();
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+
+        // Same for a permission probe: it opens the microphone and waits for a block.
+        if self.perm_rx.is_some() {
+            self.poll_permission_check();
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
 
@@ -949,27 +962,72 @@ impl SettingsApp {
     // ---- Tab 5: Permissions --------------------------------------------------
 
     fn tab_permissions(&mut self, ui: &mut egui::Ui) {
+        use cohere_transcriber_rs::permissions as perms;
+
+        // Probe once, the first time this tab is looked at. The probe opens the
+        // microphone and waits for a block, so it runs on a worker and the tab draws
+        // immediately.
+        if self.perm_report.is_none() && self.perm_rx.is_none() {
+            self.start_permission_check(false);
+        }
+
         ui.add_space(6.0);
-        let platform = match std::env::consts::OS {
-            "macos" => "macOS",
-            "windows" => "Windows",
-            other => other,
-        };
+        muted(
+            ui,
+            "Checking a permission opens the default microphone and reads one block. That read \
+             is what makes macOS and Windows show their consent prompt, and it is the only \
+             reliable way to tell a blocked microphone from a quiet one.",
+        );
+        ui.add_space(6.0);
+
+        let platform = self
+            .perm_report
+            .as_ref()
+            .map(|report| report.platform)
+            .unwrap_or_else(|| match std::env::consts::OS {
+                "macos" => "macOS",
+                "windows" => "Windows",
+                other => other,
+            })
+            .to_string();
 
         ui.group(|ui| {
             ui.label(egui::RichText::new("Microphone").strong());
-            muted(
-                ui,
-                &format!(
-                    "Platform: {platform}   |   Status: CHECK REQUIRED\n\
-                     The status probe needs the permissions layer (permissions.py). Not ported yet."
-                ),
-            );
-            pending(
-                ui,
-                "Request Microphone Access",
-                "Needs the permissions layer.",
-            );
+
+            match &self.perm_report {
+                Some(report) => {
+                    status_line(
+                        ui,
+                        "Status:",
+                        report.microphone.label(),
+                        report.microphone.is_granted(),
+                    );
+                    muted(ui, &report.detail);
+                }
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Checking the microphone…");
+                    });
+                }
+            }
+
+            ui.horizontal(|ui| {
+                let busy = self.perm_rx.is_some();
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Request Microphone Access"))
+                    .clicked()
+                {
+                    // The request and the check are the same operation: reading is
+                    // what prompts.
+                    self.start_permission_check(true);
+                }
+                if ui.button("Open System Microphone Settings").clicked()
+                    && !perms::open_microphone_settings()
+                {
+                    self.status = "Could not open the system microphone settings.".to_string();
+                }
+            });
         });
 
         ui.add_space(8.0);
@@ -977,23 +1035,106 @@ impl SettingsApp {
         ui.group(|ui| {
             ui.label(egui::RichText::new("Accessibility").strong());
             if platform == "macOS" {
+                match &self.perm_report {
+                    Some(report) => status_line(
+                        ui,
+                        "Status:",
+                        report.accessibility.label(),
+                        report.accessibility.is_granted(),
+                    ),
+                    None => {
+                        muted(ui, "Checking…");
+                    }
+                }
                 muted(
                     ui,
-                    "macOS requires Accessibility permission for typing or pasting into other apps.",
+                    "macOS gates typing and pasting into other apps behind Accessibility. Without \
+                     it the transcript still appears in this window but is never typed for you.",
                 );
-                pending(
+                ui.horizontal(|ui| {
+                    if ui.button("Open Accessibility Settings").clicked()
+                        && !perms::open_accessibility_settings()
+                    {
+                        self.status = "Could not open the Accessibility settings pane.".to_string();
+                    }
+                    if ui.button("Re-check").clicked() {
+                        self.start_permission_check(false);
+                    }
+                });
+                muted(
                     ui,
-                    "Grant Accessibility Access",
-                    "Needs the TCC prompt from the permissions layer.",
+                    "macOS only lets an app add itself to that list from its own prompt, so the \
+                     usual fix is: open the pane, press the + button, and add this binary.",
                 );
             } else {
+                status_line(ui, "Status:", "Not required", true);
                 muted(
                     ui,
-                    &format!("Platform: {platform} — no extra accessibility permission required."),
+                    &format!("{platform} has no separate permission for typing into other apps."),
                 );
             }
         });
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let busy = self.perm_rx.is_some();
+            if ui
+                .add_enabled(!busy, egui::Button::new("Check Again"))
+                .clicked()
+            {
+                self.start_permission_check(false);
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
     }
+
+    /// Run `check_permissions` (or the requesting variant) off the UI thread.
+    fn start_permission_check(&mut self, request: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.perm_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("permission-check".to_string())
+            .spawn(move || {
+                let report = if request {
+                    cohere_transcriber_rs::permissions::request_microphone_permission()
+                } else {
+                    cohere_transcriber_rs::permissions::check_permissions()
+                };
+                let _ = tx.send(report);
+            })
+            .ok();
+    }
+
+    /// Collect a finished permission check. Called once per frame.
+    fn poll_permission_check(&mut self) {
+        let Some(rx) = &self.perm_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(report) => {
+                self.perm_report = Some(report);
+                self.perm_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.perm_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+}
+
+/// One "Status: Granted" row, green when good and amber when not.
+fn status_line(ui: &mut egui::Ui, label: &str, value: &str, ok: bool) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.label(egui::RichText::new(value).strong().color(if ok {
+            egui::Color32::from_rgb(0x86, 0xEF, 0xAC)
+        } else {
+            egui::Color32::from_rgb(0xFC, 0xE0, 0xA6)
+        }));
+    });
 }
 
 /// Encode newlines and tabs so a single-line cell can hold them, matching

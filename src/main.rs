@@ -46,6 +46,8 @@ enum Command {
     Show,
     /// List the microphone input devices the system reports.
     Mics,
+    /// Check microphone and Accessibility permissions without prompting.
+    Permissions,
     /// Type text into the focused window, the way a dictation would.
     Type {
         /// The text to type. Quote it: spaces are part of the argument.
@@ -172,6 +174,34 @@ fn main() -> Result<()> {
         Some(Command::Show) => {
             let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
             println!("{}", serde_json::to_string_pretty(&settings)?);
+        }
+        Some(Command::Permissions) => {
+            // The probe needs the audio stack, so it lives behind the same feature as
+            // device enumeration.
+            #[cfg(feature = "audio")]
+            {
+                let report = cohere_transcriber_rs::permissions::check_permissions();
+                let payload = serde_json::json!({
+                    "platform": report.platform,
+                    "microphone": report.microphone.label(),
+                    "accessibility": report.accessibility.label(),
+                    "ready": report.ready(),
+                    "detail": report.detail,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+
+                // A non-zero exit is what a script or a CI job can branch on.
+                if !report.ready() {
+                    std::process::exit(1);
+                }
+            }
+            #[cfg(not(feature = "audio"))]
+            {
+                anyhow::bail!(
+                    "this build has no audio stack, so there is nothing to check. \
+                     Rebuild with default features."
+                );
+            }
         }
         Some(Command::Mics) => {
             #[cfg(feature = "audio")]
