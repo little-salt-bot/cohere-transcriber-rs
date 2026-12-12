@@ -34,7 +34,7 @@ jobs:
       # and then fails outright.
       - name: macOS deployment target
         if: runner.os == 'macOS'
-        run: echo "MACOSX_DEPLOYMENT_TARGET=13.4" >> "$GITHUB_ENV"
+        run: echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@v2
 
