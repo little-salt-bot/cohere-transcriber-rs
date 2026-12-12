@@ -79,15 +79,15 @@ jobs:
           set -e
           echo "$out"
           [ "$rc" -ne 0 ] || { echo "models should refuse when downloads are off"; exit 1; }
+          # Compare literally: Windows paths use backslashes, and the binary reports
+          # them as-is, so normalising the expected root breaks the match.
           if [ "$RUNNER_OS" = "Windows" ]; then
-            root="${APPDATA//\\//}"
+            root="$APPDATA"
           else
             root="$HOME"
           fi
-          case "$out" in
-            *"$root"*) ;;
-            *) echo "model directory is not under the config root ($root)"; exit 1;;
-          esac
+          printf '%s' "$out" | grep -qF "$root" \
+            || { echo "model directory is not under the config root ($root)"; exit 1; }
 
       # Report what the shipped exe actually imports, so the runtime requirements
       # are measured from the artifact rather than assumed.
