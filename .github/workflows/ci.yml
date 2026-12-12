@@ -14,10 +14,6 @@ jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # macOS is not shipping yet: the prebuilt ONNX Runtime static library references
-    # compiler-rt's ___isPlatformVersionAtLeast from its CoreML objects, and the link
-    # step does not resolve it. Tracked in PLAN.md; Linux and Windows are green.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +37,7 @@ jobs:
       # and then fails outright.
       - name: macOS deployment target
         if: runner.os == 'macOS'
-        run: echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+        run: echo "MACOSX_DEPLOYMENT_TARGET=13.4" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@v2
 
@@ -67,6 +63,16 @@ jobs:
           ./target/release/transcriber.exe --version
           ./target/release/transcriber.exe show
           echo "hello world" | ./target/release/transcriber.exe replace
+
+      # macOS gets the same treatment: prove the binary starts, reads its config
+      # and runs the replacement engine, rather than only proving it links.
+      - name: macOS smoke run
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ./target/release/transcriber --version
+          ./target/release/transcriber show
+          echo "hello world" | ./target/release/transcriber replace
 
       # Report what the shipped exe actually imports, so the runtime requirements
       # are measured from the artifact rather than assumed.
