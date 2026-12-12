@@ -31,7 +31,12 @@ fn matches_the_python_engine() {
             ));
         }
     }
-    assert!(failures.is_empty(), "{} case(s) diverged:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} case(s) diverged:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]

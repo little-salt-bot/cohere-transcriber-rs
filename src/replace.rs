@@ -58,11 +58,7 @@ impl Replacer {
             if rule.source.chars().count() > MAX_PATTERN_LENGTH {
                 continue;
             }
-            let flags = if rule.case_sensitive {
-                ""
-            } else {
-                "(?i)"
-            };
+            let flags = if rule.case_sensitive { "" } else { "(?i)" };
             if rule.is_regex {
                 match Regex::new(&format!("{flags}{}", rule.source)) {
                     Ok(pattern) => regex_rules.push(Compiled {

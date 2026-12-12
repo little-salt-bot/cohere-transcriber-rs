@@ -16,8 +16,13 @@ run today is file transcription:
 
 ```bash
 cargo build --release
-./target/release/transcriber transcribe path/to/clip.wav
+TRANSCRIBER_MODEL_DIR=/path/to/graphs ./target/release/transcriber transcribe clip.wav
+TRANSCRIBER_TIMINGS=1 ./target/release/transcriber transcribe clip.wav   # stage times on stderr
 ```
+
+`TRANSCRIBER_MODEL_DIR` points at the folder holding the three `.onnx` files. The
+model download is not written yet, so that variable is how you load graphs you already
+have. `TRANSCRIBER_VOCAB` overrides `assets/vocab.txt` if needed.
 
 ## What works today
 
@@ -56,16 +61,17 @@ The front end (preemphasis, STFT, mel, log, mean/variance) lives inside
 
 ## Verified numbers
 
-10.02 s FLEURS clip, 4-core x86 CPU, int8 graphs, ONNX Runtime:
+10.02 s FLEURS clip, 8-core x86 CPU, int8 graphs, ONNX Runtime through this crate:
 
 | Stage | Time |
 | --- | --- |
-| features | 0.06 s |
-| encoder | 0.97 s |
-| decoder | 1.64 s, 41 steps |
+| features | 0.02 s |
+| encoder | 0.82 s |
+| decoder | 1.15 s, 41 steps |
+| total | 2.00 s |
 
-That is 0.27x real time, and the transcript matches the fp32 `transformers` reference
-character for character.
+That is 0.20x real time. The output matches the fp32 `transformers` reference character
+for character, and three consecutive runs produced byte-identical text.
 
 ## Text replacement
 

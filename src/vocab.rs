@@ -17,8 +17,8 @@ pub struct Vocab {
 
 impl Vocab {
     pub fn from_path(path: &Path) -> Result<Vocab> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         Self::from_str(&text)
     }
 
@@ -36,9 +36,11 @@ impl Vocab {
             let mut bytes = Vec::with_capacity(hex.len() / 2);
             for pair in hex.as_bytes().chunks_exact(2) {
                 let pair = std::str::from_utf8(pair)?;
-                bytes.push(u8::from_str_radix(pair, 16).with_context(|| {
-                    format!("vocab line {} is not hex: {pair:?}", index + 1)
-                })?);
+                bytes.push(
+                    u8::from_str_radix(pair, 16).with_context(|| {
+                        format!("vocab line {} is not hex: {pair:?}", index + 1)
+                    })?,
+                );
             }
             table.push(bytes);
         }

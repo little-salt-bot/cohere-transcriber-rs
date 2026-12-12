@@ -58,7 +58,8 @@ fn main() -> Result<()> {
                 settings.language = language;
             }
             if verbatim {
-                settings.transcript_mode = cohere_transcriber_rs::config::TRANSCRIPT_VERBATIM.to_string();
+                settings.transcript_mode =
+                    cohere_transcriber_rs::config::TRANSCRIPT_VERBATIM.to_string();
             }
             let text = cohere_transcriber_rs::asr::transcribe_file(&wav, &settings)
                 .context("transcription failed")?;

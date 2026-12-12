@@ -243,7 +243,10 @@ impl Settings {
     /// hand-edited file becomes the default instead of crashing inference.
     pub fn validated(&self) -> Settings {
         let mut out = self.clone();
-        if !SUPPORTED_LANGUAGES.iter().any(|(code, _)| *code == out.language) {
+        if !SUPPORTED_LANGUAGES
+            .iter()
+            .any(|(code, _)| *code == out.language)
+        {
             out.language = en();
         }
         if out.transcript_mode != TRANSCRIPT_VERBATIM {
@@ -252,7 +255,10 @@ impl Settings {
         if !matches!(out.device.as_str(), "auto" | "cuda" | "mps" | "cpu") {
             out.device = auto_device();
         }
-        if !matches!(out.injection_method.as_str(), "auto" | "paste" | "keystrokes") {
+        if !matches!(
+            out.injection_method.as_str(),
+            "auto" | "paste" | "keystrokes"
+        ) {
             out.injection_method = auto_injection();
         }
         out.overlay_opacity = out.overlay_opacity.clamp(0.4, 1.0);
@@ -270,10 +276,10 @@ impl Settings {
         if !path.exists() {
             return Ok(Settings::default());
         }
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        let parsed: Settings = serde_json::from_str(&text)
-            .with_context(|| format!("parsing {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let parsed: Settings =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
         Ok(parsed.validated())
     }
 
