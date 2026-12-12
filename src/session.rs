@@ -44,11 +44,14 @@ impl SessionState {
 pub enum SessionEvent {
     State(SessionState, String),
     Level(f32),
-    /// A finished transcript, already through the replacement rules.
+    /// A finished transcript, already through the AI cleanup and replacement rules.
     Transcript {
         text: String,
         overrides: Vec<(String, String)>,
         ai_cleaned: bool,
+        /// Set when the cleanup was switched on but could not run. The transcript
+        /// is still the ASR text; this only explains why it was not cleaned.
+        cleanup_error: Option<String>,
     },
     Error(String),
 }
@@ -141,7 +144,28 @@ impl DictationSession {
                 let outcome = crate::asr::transcribe_samples(&samples, &settings);
                 match outcome {
                     Ok(raw) => {
-                        let result = Replacer::new(&rules).apply(&raw);
+                        // Python's pipeline order is audio -> ASR -> AI cleanup ->
+                        // replacements -> typing. The cleanup runs first so a
+                        // replacement rule always has the last word.
+                        let mut text = raw.clone();
+                        let mut ai_cleaned = false;
+                        let mut cleanup_error = None;
+                        if settings.postprocess.enabled {
+                            let glossary = crate::postprocess::rules_as_glossary(&rules);
+                            let processor =
+                                crate::postprocess::PostProcessor::new(&settings.postprocess);
+                            let cleaned = processor.process(&raw, &glossary);
+                            if cleaned.changed {
+                                text = cleaned.text.clone();
+                                ai_cleaned = true;
+                            }
+                            // A dead endpoint must not look like a broken dictation:
+                            // the words still arrive, the badge just reports why
+                            // they were not cleaned.
+                            cleanup_error = cleaned.error;
+                        }
+
+                        let result = Replacer::new(&rules).apply(&text);
                         let overrides = result
                             .applied
                             .iter()
@@ -153,7 +177,8 @@ impl DictationSession {
                         let _ = sender.send(SessionEvent::Transcript {
                             text: result.text,
                             overrides,
-                            ai_cleaned: false,
+                            ai_cleaned,
+                            cleanup_error,
                         });
 
                         // Injection runs last, on this worker, so a slow target app

@@ -30,11 +30,15 @@ jobs:
 
       # libasound2-dev is cpal; libxdo-dev and libxkbcommon-dev are enigo's link
       # requirements on X11. Without the last two the release link fails on -lxdo.
+      # libgtk-3-dev and libayatana-appindicator3-dev are the tray; it is behind the
+      # `tray` feature, so only the release build needs them, but a missing package
+      # fails at link time and the error is far less clear than an apt message.
       - name: Linux desktop headers
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libxdo-dev libxkbcommon-dev
+          sudo apt-get install -y pkg-config libasound2-dev libxdo-dev libxkbcommon-dev \
+            libgtk-3-dev libayatana-appindicator3-dev
 
       # The prebuilt ONNX Runtime is compiled against macOS 13.4. Without this the
       # linker warns "built for newer macOS version (13.4) than being linked (11.0)"
@@ -52,9 +56,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      # Full build, the artifact a user downloads.
+      # Full build, the artifact a user downloads. `tray` is opt-in so a headless
+      # box never needs GTK, but the shipped binary has it.
       - name: Build release
-        run: cargo build --release
+        run: cargo build --release --features tray
 
       # A green build only proves the binary LINKS. Run it on every platform, so a
       # missing runtime dependency fails the job instead of a user's machine.

@@ -9,6 +9,7 @@
 
 pub mod config;
 pub mod models;
+pub mod postprocess;
 pub mod prompt;
 pub mod replace;
 pub mod vocab;
@@ -27,6 +28,9 @@ pub mod session;
 pub mod inject;
 
 pub mod ipc;
+
+#[cfg(feature = "tray")]
+pub mod tray;
 
 // macOS link fix. The prebuilt ONNX Runtime archive for macOS is compiled against a
 // newer compiler-rt than the one the Rust toolchain links, so its CoreML objects

@@ -9,9 +9,42 @@
 use cohere_transcriber_rs::config::{settings_path, Settings};
 use cohere_transcriber_rs::ipc;
 use cohere_transcriber_rs::session::{DictationSession, SessionEvent, SessionState};
+#[cfg(feature = "tray")]
+use cohere_transcriber_rs::tray;
 use std::collections::VecDeque;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
+
+// Stand-in types for a build without the tray feature. `start_tray` never opens a
+// channel in that build, so nothing ever constructs these and no field is ever read;
+// they exist only so the overlay's fields and match arms still name a real type.
+#[cfg(not(feature = "tray"))]
+#[allow(dead_code)]
+mod tray {
+    #[derive(Debug)]
+    pub enum TrayCommand {
+        State {
+            state: cohere_transcriber_rs::session::SessionState,
+            detail: String,
+        },
+        OverlayVisible(bool),
+        Shortcuts {
+            enabled: bool,
+            toggle: String,
+            overlay: String,
+        },
+        Shutdown,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TrayEvent {
+        Toggle,
+        ToggleOverlay,
+        Settings,
+        Permissions,
+        Quit,
+    }
+}
 
 use super::hotkeys::{Action, Hotkeys};
 
@@ -118,6 +151,9 @@ pub struct Overlay {
     transcript: String,
     override_badge: String,
     ai_cleaned: bool,
+    /// Why the cleanup pass did not run, when it was switched on. The transcript
+    /// above is still valid, so this reports rather than alarms.
+    ai_error: Option<String>,
     listening_since: Option<Instant>,
     text_shown_at: Option<Instant>,
     /// Set when the user asked to open settings, so the parent can spawn it once.
@@ -130,6 +166,17 @@ pub struct Overlay {
     ipc_requests: Receiver<ipc::Request>,
     /// Global shortcuts. Holds the registrations alive for the whole run.
     hotkeys: Hotkeys,
+    /// Channel to the tray thread. `None` when the tray is not built in or could not
+    /// start; the overlay works either way.
+    tray_cmd: Option<Sender<tray::TrayCommand>>,
+    tray_events: Option<Receiver<tray::TrayEvent>>,
+    /// Values last pushed to the tray, so a frame only sends what changed.
+    tray_state: Option<(SessionState, String)>,
+    /// Whether the overlay window is currently mapped. Only the tray and the
+    /// `overlay` control command can change this.
+    window_visible: bool,
+    overlay_hint: String,
+    toggle_hint: String,
 }
 
 impl Overlay {
@@ -154,6 +201,10 @@ impl Overlay {
             eprintln!("warning: {problem}");
         }
 
+        // The tray runs on its own thread because the platform tray handle is not
+        // `Send`. A missing tray is not fatal: the overlay still records and types.
+        let (tray_cmd, tray_events) = Self::start_tray(&settings);
+
         Self {
             session: DictationSession::new(settings.clone()),
             settings,
@@ -163,6 +214,7 @@ impl Overlay {
             transcript: String::new(),
             override_badge: String::new(),
             ai_cleaned: false,
+            ai_error: None,
             listening_since: None,
             text_shown_at: None,
             open_settings: false,
@@ -170,13 +222,64 @@ impl Overlay {
             _ipc_server,
             ipc_requests,
             hotkeys,
+            tray_cmd,
+            tray_events,
+            tray_state: None,
+            window_visible: true,
+            overlay_hint: String::new(),
+            toggle_hint: String::new(),
+        }
+    }
+
+    /// Start the tray thread, returning the two channels. Both are `None` when the
+    /// crate was built without the `tray` feature or the platform refused to create
+    /// the icon.
+    fn start_tray(
+        settings: &Settings,
+    ) -> (
+        Option<Sender<tray::TrayCommand>>,
+        Option<Receiver<tray::TrayEvent>>,
+    ) {
+        #[cfg(feature = "tray")]
+        {
+            let (cmd_tx, cmd_rx) = channel();
+            let (evt_tx, evt_rx) = channel();
+            match tray::spawn(cmd_rx, evt_tx, |problem| {
+                // Say it once on stderr rather than failing to start.
+                eprintln!("warning: tray unavailable: {problem}");
+            }) {
+                Ok(()) => {
+                    let _ = cmd_tx.send(tray::TrayCommand::Shortcuts {
+                        enabled: settings.hotkeys_enabled,
+                        toggle: settings.shortcut_toggle.clone(),
+                        overlay: settings.shortcut_overlay.clone(),
+                    });
+                    (Some(cmd_tx), Some(evt_rx))
+                }
+                Err(error) => {
+                    eprintln!("warning: could not start the tray thread: {error}");
+                    (None, None)
+                }
+            }
+        }
+        #[cfg(not(feature = "tray"))]
+        {
+            let _ = settings;
+            (None, None)
         }
     }
 
     /// Show a finished transcript with the badges that touched it.
-    fn show_transcript(&mut self, text: String, overrides: Vec<(String, String)>, ai: bool) {
+    fn show_transcript(
+        &mut self,
+        text: String,
+        overrides: Vec<(String, String)>,
+        ai: bool,
+        ai_error: Option<String>,
+    ) {
         self.transcript = text;
         self.ai_cleaned = ai;
+        self.ai_error = ai_error;
         self.override_badge = if overrides.is_empty() {
             String::new()
         } else {
@@ -199,6 +302,7 @@ impl Overlay {
         self.transcript.clear();
         self.override_badge.clear();
         self.ai_cleaned = false;
+        self.ai_error = None;
         self.text_shown_at = None;
     }
 
@@ -225,7 +329,8 @@ impl Overlay {
                     text,
                     overrides,
                     ai_cleaned,
-                } => self.show_transcript(text, overrides, ai_cleaned),
+                    cleanup_error,
+                } => self.show_transcript(text, overrides, ai_cleaned, cleanup_error),
                 SessionEvent::Error(message) => {
                     self.state = SessionState::Error;
                     self.detail = message;
@@ -243,10 +348,9 @@ impl Overlay {
             match action {
                 Action::Toggle => self.session.toggle(),
                 Action::Cancel => self.session.cancel(),
-                // There is no tray yet, so the overlay has nowhere to hide to and
-                // nothing to restore. The binding stays registered so the settings
-                // dialog keeps telling the truth about what is bound.
-                Action::Overlay => {}
+                // Hiding is only meaningful when a tray exists to bring the window
+                // back. Without one this is a no-op rather than a trap.
+                Action::Overlay => self.toggle_overlay_visibility(),
             }
         }
     }
@@ -271,14 +375,116 @@ impl Overlay {
                         ));
                     }
                 }
-                // The window is always visible and always in front, and there is no
-                // tray yet to restore it from, so these have nothing to do.
-                ipc::Command::Overlay | ipc::Command::Show | ipc::Command::Ping => {
+                ipc::Command::Overlay => {
+                    self.toggle_overlay_visibility();
+                    if let Some(reply) = request.reply {
+                        let _ = reply.send(format!(r#"{{"visible":{}}}"#, self.window_visible));
+                    }
+                }
+                ipc::Command::Show => {
+                    self.set_overlay_visible(true);
                     if let Some(reply) = request.reply {
                         let _ = reply.send(r#"{"visible":true}"#.to_string());
                     }
                 }
+                ipc::Command::Ping => {
+                    if let Some(reply) = request.reply {
+                        let _ = reply.send(format!(r#"{{"visible":{}}}"#, self.window_visible));
+                    }
+                }
             }
+        }
+    }
+
+    /// Act on what the user picked in the tray menu.
+    fn handle_tray(&mut self) {
+        let Some(events) = &self.tray_events else {
+            return;
+        };
+        let mut picked = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            picked.push(event);
+        }
+        for event in picked {
+            match event {
+                tray::TrayEvent::Toggle => self.session.toggle(),
+                tray::TrayEvent::ToggleOverlay => self.toggle_overlay_visibility(),
+                tray::TrayEvent::Settings => self.open_settings = true,
+                tray::TrayEvent::Permissions => {
+                    // The permissions tab lives in the settings window; the dialog
+                    // itself has no separate entry point yet.
+                    self.open_settings = true;
+                }
+                tray::TrayEvent::Quit => {
+                    if self.window_visible {
+                        // Nothing to restore later, so leave the tray icon the way a
+                        // real quit would.
+                        if let Some(cmd) = &self.tray_cmd {
+                            let _ = cmd.send(tray::TrayCommand::Shutdown);
+                        }
+                    }
+                    std::process::exit(0);
+                }
+            }
+        }
+    }
+
+    /// Push the session state, the overlay visibility, and the shortcut hints to the
+    /// tray, but only when something actually changed.
+    fn sync_tray(&mut self) {
+        let Some(cmd) = &self.tray_cmd else {
+            return;
+        };
+
+        let wanted = (self.state, self.detail.clone());
+        if self.tray_state.as_ref() != Some(&wanted) {
+            let _ = cmd.send(tray::TrayCommand::State {
+                state: wanted.0,
+                detail: wanted.1.clone(),
+            });
+            self.tray_state = Some(wanted);
+        }
+
+        // The hints are cheap to recompute and only matter to the menu labels.
+        let toggle_hint = if self.settings.hotkeys_enabled {
+            self.settings.shortcut_toggle.clone()
+        } else {
+            String::new()
+        };
+        let overlay_hint = if self.settings.hotkeys_enabled {
+            self.settings.shortcut_overlay.clone()
+        } else {
+            String::new()
+        };
+        if toggle_hint != self.toggle_hint || overlay_hint != self.overlay_hint {
+            self.toggle_hint = toggle_hint.clone();
+            self.overlay_hint = overlay_hint.clone();
+            let _ = cmd.send(tray::TrayCommand::Shortcuts {
+                enabled: self.settings.hotkeys_enabled,
+                toggle: toggle_hint,
+                overlay: overlay_hint,
+            });
+        }
+
+        let _ = cmd.send(tray::TrayCommand::OverlayVisible(self.window_visible));
+    }
+
+    /// Hide or show the overlay. Only reachable when a tray exists, because the tray
+    /// is the way back.
+    fn toggle_overlay_visibility(&mut self) {
+        if self.tray_cmd.is_none() {
+            return;
+        }
+        self.set_overlay_visible(!self.window_visible);
+    }
+
+    fn set_overlay_visible(&mut self, visible: bool) {
+        if self.window_visible == visible {
+            return;
+        }
+        self.window_visible = visible;
+        if let Some(cmd) = &self.tray_cmd {
+            let _ = cmd.send(tray::TrayCommand::OverlayVisible(visible));
         }
     }
 
@@ -316,7 +522,16 @@ impl eframe::App for Overlay {
 
         self.handle_ipc();
         self.handle_hotkeys();
+        self.handle_tray();
         self.pump_session();
+
+        // Hiding the window is the only visibility change, and egui only applies it
+        // through the viewport, so mirror the flag every frame. egui drops a command
+        // that matches the current state, so this is not a per-frame window operation.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.window_visible));
+
+        // Tell the tray what to show. Cheap when nothing changed.
+        self.sync_tray();
 
         // While listening the meter needs steady frames; the clock needs one a second.
         if self.state.is_listening() {
@@ -402,6 +617,16 @@ impl eframe::App for Overlay {
                             egui::Color32::from_rgba_unmultiplied(16, 185, 129, 38),
                             egui::Color32::from_rgba_unmultiplied(16, 185, 129, 80),
                         );
+                    } else if let Some(reason) = &self.ai_error {
+                        // Amber, not red: the words above still went through. This
+                        // says the cleanup did not, and why.
+                        badge(
+                            ui,
+                            &format!("Not cleaned — {reason}"),
+                            egui::Color32::from_rgb(0xFC, 0xE0, 0xA6),
+                            egui::Color32::from_rgba_unmultiplied(217, 119, 6, 38),
+                            egui::Color32::from_rgba_unmultiplied(217, 119, 6, 80),
+                        );
                     }
                 });
                 self.drag(ui, ctx);
@@ -424,9 +649,16 @@ impl Overlay {
                     .color(egui::Color32::from_rgb(0xE2, 0xE8, 0xF0)),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // No hide button yet. Hiding needs somewhere to hide *to*, and the
-                // tray icon is still owed, so a hide button would strand the window
-                // with no way back. It returns with the tray.
+                // The hide button only exists when a tray icon can bring the window
+                // back, because hiding with no tray would strand it.
+                if self.tray_cmd.is_some()
+                    && ui
+                        .small_button("–")
+                        .on_hover_text("Hide to the tray")
+                        .clicked()
+                {
+                    self.set_overlay_visible(false);
+                }
                 if ui
                     .small_button("⚙")
                     .on_hover_text("Open Settings")

@@ -15,6 +15,7 @@ use cohere_transcriber_rs::config::{
 };
 use cohere_transcriber_rs::replace::Replacer;
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -58,6 +59,11 @@ pub struct SettingsApp {
     /// Cached: enumerating audio devices every frame would be wasteful.
     microphones: Vec<MicrophoneDevice>,
     status: String,
+    /// In-flight endpoint test. `Some` until the worker answers, so the button can
+    /// report progress instead of freezing the dialog.
+    ai_test_rx: Option<Receiver<Result<String, String>>>,
+    ai_test_outcome: Option<Result<String, String>>,
+    ai_test_sample: String,
 }
 
 impl SettingsApp {
@@ -81,6 +87,9 @@ impl SettingsApp {
             show_api_key: false,
             microphones: list_microphones(),
             status: String::new(),
+            ai_test_rx: None,
+            ai_test_outcome: None,
+            ai_test_sample: "so i think we should ship it on friday right".to_string(),
         }
     }
 
@@ -122,6 +131,13 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // An in-flight endpoint test has no other wake-up source, so keep the
+        // frame clock running while one is outstanding.
+        if self.ai_test_rx.is_some() {
+            self.poll_ai_test();
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -541,30 +557,82 @@ impl SettingsApp {
         muted(
             ui,
             "Optional second pass that fixes punctuation, casing, and names the speech model \
-             misheard. It runs before your replacement rules. These settings persist exactly as \
-             the Python app writes them; the pass itself is not built yet.",
+             misheard. It runs after transcription and before your replacement rules, so a rule \
+             still has the last word. If the endpoint fails, the plain transcript is typed.",
         );
-        ui.add_space(4.0);
+        ui.add_space(6.0);
 
-        let post = &mut self.settings.postprocess;
         ui.checkbox(
-            &mut post.enabled,
+            &mut self.settings.postprocess.enabled,
             "Clean up each transcript with an AI model before typing",
         );
         ui.add_space(8.0);
 
-        ui.add_enabled_ui(post.enabled, |ui| {
+        let enabled = self.settings.postprocess.enabled;
+        ui.add_enabled_ui(enabled, |ui| {
             ui.group(|ui| {
                 ui.label(egui::RichText::new("Endpoint").strong());
+
+                // Picking a preset fills the fields below; every one stays editable,
+                // because model ids move and the Test button is what settles it.
+                ui.horizontal(|ui| {
+                    ui.label("Preset:");
+                    let current = cohere_transcriber_rs::postprocess::preset(
+                        &self.settings.postprocess.preset,
+                    )
+                    .map(|p| p.label)
+                    .unwrap_or("Custom endpoint");
+                    egui::ComboBox::from_id_salt("ai_preset")
+                        .selected_text(current)
+                        .width(320.0)
+                        .show_ui(ui, |ui| {
+                            for preset in cohere_transcriber_rs::postprocess::PROVIDER_PRESETS {
+                                if ui
+                                    .selectable_label(
+                                        self.settings.postprocess.preset == preset.key,
+                                        preset.label,
+                                    )
+                                    .clicked()
+                                {
+                                    let post = &mut self.settings.postprocess;
+                                    post.preset = preset.key.to_string();
+                                    post.style = preset.style.to_string();
+                                    post.base_url = preset.base_url.to_string();
+                                    post.model = preset.model.to_string();
+                                    post.api_key_env = preset.api_key_env.to_string();
+                                    self.ai_test_outcome = None;
+                                }
+                            }
+                        });
+                });
+                if let Some(preset) =
+                    cohere_transcriber_rs::postprocess::preset(&self.settings.postprocess.preset)
+                {
+                    if !preset.note.is_empty() {
+                        muted(ui, preset.note);
+                    }
+                }
+
                 egui::Grid::new("ai_grid")
                     .num_columns(2)
                     .spacing([10.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label("Preset:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.settings.postprocess.preset)
-                                .desired_width(160.0),
-                        );
+                        ui.label("Request style:");
+                        egui::ComboBox::from_id_salt("ai_style")
+                            .selected_text(&self.settings.postprocess.style)
+                            .width(160.0)
+                            .show_ui(ui, |ui| {
+                                for style in [
+                                    cohere_transcriber_rs::postprocess::STYLE_OPENAI,
+                                    cohere_transcriber_rs::postprocess::STYLE_ANTHROPIC,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.settings.postprocess.style,
+                                        style.to_string(),
+                                        style,
+                                    );
+                                }
+                            });
                         ui.end_row();
 
                         ui.label("Base URL:");
@@ -613,43 +681,176 @@ impl SettingsApp {
 
                         ui.label("Max output tokens:");
                         ui.add(
-                            egui::DragValue::new(
-                                &mut self.settings.postprocess.max_output_tokens,
-                            )
-                            .range(0..=4096)
-                            .speed(64),
+                            egui::DragValue::new(&mut self.settings.postprocess.max_output_tokens)
+                                .range(0..=4096)
+                                .speed(64),
                         );
                         ui.end_row();
                     });
+
                 muted(
                     ui,
-                    "The key is stored in settings.json (0600). Set the env var instead if you sync that file.",
+                    "The key is stored in settings.json (0600). Set the env var instead if you \
+                     sync that file.",
                 );
+
+                // Privacy line: the one thing a user must be able to see at a glance.
+                if self.settings.postprocess.is_loopback() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Local endpoint: transcripts never leave this machine.",
+                        )
+                        .color(egui::Color32::from_rgb(0x86, 0xEF, 0xAC)),
+                    );
+                } else if !self.settings.postprocess.base_url.trim().is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Remote endpoint: every transcript is sent to the host above.",
+                        )
+                        .color(egui::Color32::from_rgb(0xFC, 0xE0, 0xA6)),
+                    );
+                }
+
+                if let Err(reason) = self.settings.postprocess.readiness() {
+                    ui.label(
+                        egui::RichText::new(format!("Not ready — {reason}"))
+                            .color(egui::Color32::from_rgb(0xFC, 0xA5, 0xA5)),
+                    );
+                } else {
+                    muted(ui, "Ready.");
+                }
             });
 
             ui.add_space(8.0);
 
             ui.group(|ui| {
                 ui.label(egui::RichText::new("Prompt").strong());
-                ui.checkbox(
-                    &mut self.settings.postprocess.include_rules_as_glossary,
-                    "Include my replacement rules as a glossary, so the model prefers those spellings",
+                ui.horizontal(|ui| {
+                    ui.checkbox(
+                        &mut self.settings.postprocess.include_rules_as_glossary,
+                        "Include my replacement rules as a glossary",
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                !self.settings.postprocess.prompt_is_default(),
+                                egui::Button::new("Reset to default"),
+                            )
+                            .clicked()
+                        {
+                            self.settings.postprocess.system_prompt =
+                                cohere_transcriber_rs::postprocess::DEFAULT_SYSTEM_PROMPT
+                                    .to_string();
+                        }
+                    });
+                });
+                muted(
+                    ui,
+                    "A literal rule becomes a spelling hint for the model. Regex rules are left \
+                     out: a pattern is not a spelling.",
                 );
                 ui.add(
                     egui::TextEdit::multiline(&mut self.settings.postprocess.system_prompt)
-                        .desired_rows(6)
+                        .desired_rows(8)
                         .desired_width(f32::INFINITY)
                         .hint_text("Leave empty for the built-in prompt"),
                 );
             });
 
             ui.add_space(8.0);
-            pending(
-                ui,
-                "Test Endpoint",
-                "Needs the postprocess client (postprocess.py). Not ported yet.",
-            );
+
+            ui.group(|ui| {
+                ui.label(egui::RichText::new("Test endpoint").strong());
+                muted(
+                    ui,
+                    "Sends one sample sentence through the cleanup with these settings. It runs \
+                     even while the pass is switched off.",
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai_test_sample)
+                        .hint_text("sample transcript")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal(|ui| {
+                    let busy = self.ai_test_rx.is_some();
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Test Endpoint"))
+                        .clicked()
+                    {
+                        self.start_ai_test();
+                    }
+                    if busy {
+                        ui.spinner();
+                        ui.label("Asking the endpoint…");
+                    }
+                });
+
+                match &self.ai_test_outcome {
+                    Some(Ok(text)) => {
+                        ui.label(
+                            egui::RichText::new("Cleaned sample:")
+                                .strong()
+                                .color(egui::Color32::from_rgb(0x86, 0xEF, 0xAC)),
+                        );
+                        ui.label(text);
+                    }
+                    Some(Err(reason)) => {
+                        ui.label(
+                            egui::RichText::new(format!("Failed: {reason}"))
+                                .color(egui::Color32::from_rgb(0xFC, 0xA5, 0xA5)),
+                        );
+                        muted(
+                            ui,
+                            "The plain transcript is still typed when this happens, so a dead \
+                             endpoint never loses a dictation.",
+                        );
+                    }
+                    None => {}
+                }
+            });
         });
+    }
+
+    /// Run the endpoint test off the UI thread. The dialog stays live and the
+    /// spinner reports progress.
+    fn start_ai_test(&mut self) {
+        let config = self.settings.postprocess.clone();
+        let sample = self.ai_test_sample.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.ai_test_outcome = None;
+        self.ai_test_rx = Some(rx);
+
+        std::thread::Builder::new()
+            .name("ai-endpoint-test".to_string())
+            .spawn(move || {
+                let processor = cohere_transcriber_rs::postprocess::PostProcessor::new(&config);
+                let result = processor.test_connection(&sample);
+                let outcome = match result.error {
+                    Some(error) => Err(error),
+                    None => Ok(result.text),
+                };
+                let _ = tx.send(outcome);
+            })
+            .ok();
+    }
+
+    /// Collect a finished endpoint test. Called once per frame.
+    fn poll_ai_test(&mut self) {
+        let Some(rx) = &self.ai_test_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(outcome) => {
+                self.ai_test_outcome = Some(outcome);
+                self.ai_test_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.ai_test_outcome =
+                    Some(Err("the test worker stopped without an answer".to_string()));
+                self.ai_test_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
     }
 
     // ---- Tab 4: Shortcuts ----------------------------------------------------

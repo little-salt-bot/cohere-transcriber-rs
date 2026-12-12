@@ -29,6 +29,15 @@ gui = ["dep:eframe", "dep:egui", "audio", "inject", "dep:global-hotkey"]
 # Typing into the focused window. `enigo` needs libxdo on X11 and talks to
 # Wayland through libei; `arboard` only carries text here.
 inject = ["dep:enigo", "dep:arboard"]
+# System tray. On Linux this links GTK3 + libayatana-appindicator3, so it stays a
+# separate feature: a headless build and the CI matrix do not need it, and the
+# package tree is large enough that a user should opt in deliberately.
+tray = ["dep:tray-icon", "dep:gtk"]
+
+# GTK3 is only needed on Linux, and only to pump the event loop on the tray
+# thread. Windows and macOS use their own native tray code with no GTK at all.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gtk = { version = "0.19", optional = true }
 
 [dependencies]
 anyhow = "1"
@@ -53,6 +62,11 @@ ort = { version = "2.0.0-rc.15", optional = true, default-features = false, feat
     "tls-rustls",
 ] }
 cpal = { version = "0.15", optional = true }
+# `libappindicator` on Linux (the GTK3 stack), the native tray elsewhere. Muda
+# supplies the menu. Both are opt-in behind the `tray` feature.
+tray-icon = { version = "0.28", optional = true, default-features = false, features = [
+    "libappindicator",
+] }
 enigo = { version = "0.6", optional = true, default-features = false, features = [
     "xdo",
     "wayland",

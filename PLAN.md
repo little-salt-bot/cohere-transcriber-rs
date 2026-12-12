@@ -13,9 +13,9 @@ the difference is listed here with the reason.
 | M1 | ONNX inference: features, encoder, cached decoder, greedy loop | transcript equals the Python reference on the FLEURS clip | **done** |
 | M2 | Microphone capture and the push-to-talk session state machine | a press records, a second press transcribes | **done**; the model is reloaded per transcription, so the first one after launch is slow |
 | M3 | Text injection into the focused window | text lands in a terminal on all three OSes | **done**; `transcriber type "..."` checks it without the GUI |
-| M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | settings GUI and overlay **done**; tray owed |
+| M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | **done** |
 | M5 | Global hotkeys, IPC control, single instance | `transcriber toggle` drives the running GUI | **done** |
-| M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | owed |
+| M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | **done**; the Test button is the only end-to-end check so far |
 | M7 | Release: signed-off binaries for Linux, Windows, macOS | one press-record-paste cycle per OS | All three build and run in CI; see the floor notes below |
 
 ## Decisions
@@ -54,8 +54,18 @@ generates the expected output for a case list; the Rust test asserts against it.
   opacity), tray menu, and the settings dialog with the same five tabs.
   **Settings dialog and overlay are done.** They run as two processes, not two
   viewports, because the settings file is already the contract between processes;
-  that keeps the overlay alive when the dialog closes. Tray is still owed: it needs
-  a `tray-icon` dependency and, on Linux, an appindicator host.
+  that keeps the overlay alive when the dialog closes.
+- **Tray** (`tray-icon`, behind the `tray` feature): a status icon whose ring and
+  corner dot follow the session state, pulsing every 550 ms while listening, with the
+  same menu as the Qt app. The tray handle is not `Send` and on Linux owns a GTK
+  widget, so the icon and the menu live on one dedicated thread and the app talks to
+  it over two channels. Linux needs `libgtk-3-dev` and `libayatana-appindicator3-dev`
+  at link time, so the feature is opt-in: a headless box and the logic tests never
+  build GTK, and the release job passes `--features tray`.
+- **Postprocess** (`ureq`, already in the tree): `openai` and `anthropic` request
+  shapes, ten provider presets, and a plausibility filter that throws away a model
+  that answered the dictation instead of cleaning it. Every failure returns the raw
+  transcript, so a dead endpoint costs a cleanup, never a dictation.
 - **Hotkeys** (`global-hotkey`): this is a deliberate departure from the
   `rust-cross-platform-app` skill's OS-owned-hotkey rule. The Python app owns its
   hotkeys in-process and rebinds them from the settings dialog, so parity needs
