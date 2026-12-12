@@ -19,6 +19,7 @@ cargo build --release
 
 ./target/release/transcriber                           # floating overlay
 ./target/release/transcriber settings                  # settings window, 5 tabs
+./target/release/transcriber mics                      # list input devices
 ./target/release/transcriber models                    # fetch the graphs, one time
 ./target/release/transcriber transcribe clip.wav       # print the text
 TRANSCRIBER_TIMINGS=1 ./target/release/transcriber transcribe clip.wav   # stage times on stderr
@@ -68,7 +69,8 @@ embedded.
 | Model fetch on demand, SHA-256 pinned, works with no env vars | done |
 | Linux, Windows and macOS binaries from CI | done, on every push and tag. Windows ships as a self-contained zip; all three are executed in CI, not just linked |
 | macOS binary | done, on every push and tag |
-| Microphone capture | owed |
+| Microphone capture, 16 kHz mono, device pick by name with fallback to default | done, `cpal` behind the `audio` feature. Device stays on its own thread because `cpal::Stream` is not `Send` |
+| Dictation session state machine: toggle records, toggle transcribes, cancel discards | done, `session.rs`. Runs the replacement rules on the transcript and reports levels for the meter |
 | Settings GUI, five tabs, same fields as `settings_dialog.py` | done, eframe/egui behind the `gui` feature. Actions that need an unbuilt subsystem render disabled with a note instead of doing nothing |
 | Floating overlay: states, 16-bar meter, transcript, override and AI badges, drag to move, position remembered | done, second process, transparent and always-on-top |
 | Tray icon and menu | owed |

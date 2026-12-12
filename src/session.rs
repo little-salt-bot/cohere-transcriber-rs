@@ -1,0 +1,263 @@
+//! Dictation session controller, ported from `session.py`.
+//!
+//! One toggle starts capture, the next stops it and transcribes. The order matches
+//! the Python app and it matters: the optional AI pass runs *before* the
+//! replacement rules, so a rule always has the last word and the overlay's
+//! override badges stay truthful.
+//!
+//! The GUI polls [`DictationSession::poll`] each frame. Nothing here touches a
+//! window or a UI toolkit, so the state machine is testable on its own.
+
+use crate::audio::{AudioEvent, Recorder, TARGET_SAMPLE_RATE};
+use crate::config::Settings;
+use crate::replace::Replacer;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+/// Shortest recording worth running the model on. Matches the Python guard.
+const MIN_SPEECH_SECONDS: f32 = 0.15;
+
+/// What the session is doing. Mirrors `SessionState` in `session.py`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SessionState {
+    Idle,
+    LoadingModel,
+    Listening,
+    Transcribing,
+    Error,
+}
+
+impl SessionState {
+    pub fn is_listening(self) -> bool {
+        self == SessionState::Listening
+    }
+
+    pub fn is_busy(self) -> bool {
+        matches!(
+            self,
+            SessionState::LoadingModel | SessionState::Transcribing
+        )
+    }
+}
+
+/// Something the session reports to whoever is drawing the UI.
+#[derive(Clone, Debug)]
+pub enum SessionEvent {
+    State(SessionState, String),
+    Level(f32),
+    /// A finished transcript, already through the replacement rules.
+    Transcript {
+        text: String,
+        overrides: Vec<(String, String)>,
+        ai_cleaned: bool,
+    },
+    Error(String),
+}
+
+pub struct DictationSession {
+    settings: Settings,
+    recorder: Option<Recorder>,
+    sender: Sender<SessionEvent>,
+    receiver: Receiver<SessionEvent>,
+    state: SessionState,
+}
+
+impl DictationSession {
+    pub fn new(settings: Settings) -> Self {
+        let (sender, receiver) = channel();
+        Self {
+            settings,
+            recorder: None,
+            sender,
+            receiver,
+            state: SessionState::Idle,
+        }
+    }
+
+    pub fn state(&self) -> SessionState {
+        self.state
+    }
+
+    /// Swap in fresh settings, e.g. after the settings window saved.
+    pub fn update_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    /// Start listening, or stop and transcribe if already listening.
+    pub fn toggle(&mut self) {
+        if self.state.is_listening() {
+            self.stop();
+            return;
+        }
+        if self.state.is_busy() {
+            return;
+        }
+        self.start();
+    }
+
+    pub fn start(&mut self) {
+        if self.state.is_listening() || self.state.is_busy() {
+            return;
+        }
+
+        if self.recorder.is_none() {
+            self.recorder = Some(Recorder::spawn());
+        }
+        let Some(recorder) = self.recorder.as_ref() else {
+            return;
+        };
+
+        if let Err(error) = recorder.start(&self.settings.microphone_name) {
+            self.fail(format!("{error:#}"));
+            return;
+        }
+        self.set_state(SessionState::Listening, "Recording");
+    }
+
+    /// Stop capture and transcribe on a worker thread.
+    pub fn stop(&mut self) {
+        if !self.state.is_listening() {
+            return;
+        }
+        let Some(recorder) = self.recorder.take() else {
+            self.set_state(SessionState::Idle, "No speech captured");
+            return;
+        };
+        let samples = recorder.take();
+        drop(recorder);
+
+        if too_short(&samples) {
+            self.set_state(SessionState::Idle, "No speech captured");
+            return;
+        }
+
+        self.set_state(SessionState::Transcribing, "Transcribing...");
+
+        let settings = self.settings.clone();
+        let sender = self.sender.clone();
+        let rules = settings.replacements.clone();
+        std::thread::Builder::new()
+            .name("transcriber-finalize".to_string())
+            .spawn(move || {
+                let outcome = crate::asr::transcribe_samples(&samples, &settings);
+                match outcome {
+                    Ok(raw) => {
+                        let result = Replacer::new(&rules).apply(&raw);
+                        let overrides = result
+                            .applied
+                            .iter()
+                            .map(|applied| {
+                                (applied.matched_text.clone(), applied.replacement.clone())
+                            })
+                            .collect();
+                        let _ = sender.send(SessionEvent::Transcript {
+                            text: result.text,
+                            overrides,
+                            ai_cleaned: false,
+                        });
+                        let _ = sender
+                            .send(SessionEvent::State(SessionState::Idle, "Done".to_string()));
+                    }
+                    Err(error) => {
+                        let _ = sender.send(SessionEvent::Error(format!(
+                            "Transcription failed: {error:#}"
+                        )));
+                    }
+                }
+            })
+            .ok();
+    }
+
+    /// Throw away the recording without transcribing.
+    pub fn cancel(&mut self) {
+        if let Some(recorder) = self.recorder.take() {
+            drop(recorder);
+        }
+        self.set_state(SessionState::Idle, "Cancelled");
+    }
+
+    /// Drain everything the audio thread and the transcribe worker have reported.
+    pub fn poll(&mut self) -> Vec<SessionEvent> {
+        let mut events = Vec::new();
+
+        if let Some(recorder) = self.recorder.as_ref() {
+            for event in recorder.drain() {
+                match event {
+                    AudioEvent::Level(level) => events.push(SessionEvent::Level(level)),
+                    AudioEvent::Error(message) => events.push(SessionEvent::Error(message)),
+                }
+            }
+        }
+        while let Ok(event) = self.receiver.try_recv() {
+            events.push(event);
+        }
+
+        for event in &events {
+            match event {
+                SessionEvent::State(state, _) => self.state = *state,
+                SessionEvent::Error(message) => {
+                    self.state = SessionState::Error;
+                    let _ = message;
+                }
+                _ => {}
+            }
+        }
+        events
+    }
+
+    fn set_state(&mut self, state: SessionState, detail: &str) {
+        self.state = state;
+        let _ = self
+            .sender
+            .send(SessionEvent::State(state, detail.to_string()));
+    }
+
+    fn fail(&mut self, message: String) {
+        self.state = SessionState::Error;
+        let _ = self.sender.send(SessionEvent::Error(message));
+    }
+}
+
+/// Below the minimum the model would be reasoning about silence.
+fn too_short(samples: &[f32]) -> bool {
+    samples.len() < (TARGET_SAMPLE_RATE as f32 * MIN_SPEECH_SECONDS) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Settings {
+        Settings::default()
+    }
+
+    #[test]
+    fn a_new_session_is_idle() {
+        let session = DictationSession::new(settings());
+        assert_eq!(session.state(), SessionState::Idle);
+    }
+
+    #[test]
+    fn stop_without_listening_does_nothing() {
+        let mut session = DictationSession::new(settings());
+        session.stop();
+        assert_eq!(session.state(), SessionState::Idle);
+    }
+
+    #[test]
+    fn cancel_from_idle_reports_cancelled() {
+        let mut session = DictationSession::new(settings());
+        session.cancel();
+        let events = session.poll();
+        assert!(matches!(
+            events.first(),
+            Some(SessionEvent::State(SessionState::Idle, detail)) if detail == "Cancelled"
+        ));
+    }
+
+    #[test]
+    fn a_clip_shorter_than_the_guard_is_rejected() {
+        assert!(too_short(&[]));
+        assert!(too_short(&vec![0.0; 2_000]));
+        assert!(!too_short(&vec![0.0; 16_000]));
+    }
+}

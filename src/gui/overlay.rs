@@ -4,48 +4,31 @@
 //! audio bar meter, the transcript, and badges for the overrides and the AI
 //! cleanup pass that touched it.
 //!
-//! The window is transparent, so the drop shadow comes from the card rather than
-//! from the window manager.
+//! The window is transparent, so the card draws its own background.
 
 use cohere_transcriber_rs::config::{settings_path, Settings};
+use cohere_transcriber_rs::session::{DictationSession, SessionEvent, SessionState};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// What the overlay is doing. Mirrors `SessionState` in `session.py`.
-///
-/// Lives here until microphone capture lands (M2), at which point it moves to the
-/// library so the session state machine can own it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-// The full state set is drawn and styled now; only Idle and Listening are
-// reachable until microphone capture (M2) drives the rest.
-#[allow(dead_code)]
-pub enum SessionState {
-    Idle,
-    LoadingModel,
-    Listening,
-    Transcribing,
-    Error,
+/// Accent colour per state. Matches the Python `color_map`.
+fn accent(state: SessionState) -> egui::Color32 {
+    match state {
+        SessionState::Idle => egui::Color32::from_rgb(0x64, 0x74, 0x8B),
+        SessionState::LoadingModel => egui::Color32::from_rgb(0xF5, 0x9E, 0x0B),
+        SessionState::Listening => egui::Color32::from_rgb(0x22, 0xC5, 0x5E),
+        SessionState::Transcribing => egui::Color32::from_rgb(0x38, 0xBD, 0xF8),
+        SessionState::Error => egui::Color32::from_rgb(0xEF, 0x44, 0x44),
+    }
 }
 
-impl SessionState {
-    fn accent(self) -> egui::Color32 {
-        match self {
-            SessionState::Idle => egui::Color32::from_rgb(0x64, 0x74, 0x8B),
-            SessionState::LoadingModel => egui::Color32::from_rgb(0xF5, 0x9E, 0x0B),
-            SessionState::Listening => egui::Color32::from_rgb(0x22, 0xC5, 0x5E),
-            SessionState::Transcribing => egui::Color32::from_rgb(0x38, 0xBD, 0xF8),
-            SessionState::Error => egui::Color32::from_rgb(0xEF, 0x44, 0x44),
-        }
-    }
-
-    /// The text on the right-hand button, matching `_refresh_toggle_button_label`.
-    fn toggle_label(self) -> &'static str {
-        match self {
-            SessionState::Listening => "Stop",
-            SessionState::LoadingModel => "Loading...",
-            SessionState::Transcribing => "Working...",
-            SessionState::Idle | SessionState::Error => "Start",
-        }
+/// The label on the right-hand button, matching `_refresh_toggle_button_label`.
+fn toggle_label(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Listening => "Stop",
+        SessionState::LoadingModel => "Loading...",
+        SessionState::Transcribing => "Working...",
+        SessionState::Idle | SessionState::Error => "Start",
     }
 }
 
@@ -53,8 +36,8 @@ const BAR_COUNT: usize = 16;
 const WAVE_W: f32 = 96.0;
 const WAVE_H: f32 = 22.0;
 
-/// The 16-bar meter. Levels arrive as RMS and are square-rooted, exactly like
-/// `AudioWaveformWidget.push_level`.
+/// The 16-bar meter. Levels arrive as RMS and are square-rooted before they are
+/// pushed, matching `AudioWaveformWidget.push_level`.
 pub struct Waveform {
     history: VecDeque<f32>,
     active: bool,
@@ -70,8 +53,7 @@ impl Default for Waveform {
 }
 
 impl Waveform {
-    /// Fed by microphone capture (M2) and by the tests until then.
-    #[allow(dead_code)]
+    /// Called with the RMS of every captured block.
     pub fn push_level(&mut self, rms: f32) {
         let scaled = (rms.max(0.0) * 14.0).sqrt().clamp(0.08, 1.0);
         if self.history.len() == BAR_COUNT {
@@ -87,14 +69,14 @@ impl Waveform {
         }
     }
 
-    fn draw(&self, ui: &mut egui::Ui, accent: egui::Color32) {
+    fn draw(&self, ui: &mut egui::Ui, color: egui::Color32) {
         let (rect, _response) =
             ui.allocate_exact_size(egui::vec2(WAVE_W, WAVE_H), egui::Sense::hover());
         let painter = ui.painter();
         let gap = 3.0;
         let bar_w = (rect.width() - gap * (BAR_COUNT as f32 - 1.0)) / BAR_COUNT as f32;
         let color = if self.active {
-            accent
+            color
         } else {
             egui::Color32::from_rgb(0x3D, 0x46, 0x59)
         };
@@ -114,6 +96,7 @@ impl Waveform {
 
 pub struct Overlay {
     settings: Settings,
+    session: DictationSession,
     state: SessionState,
     detail: String,
     waveform: Waveform,
@@ -132,6 +115,7 @@ impl Overlay {
     pub fn new() -> Self {
         let settings = Settings::load(&settings_path()).unwrap_or_default();
         Self {
+            session: DictationSession::new(settings.clone()),
             settings,
             state: SessionState::Idle,
             detail: "Ready".to_string(),
@@ -146,34 +130,8 @@ impl Overlay {
         }
     }
 
-    /// Change state. The caller is the session machine once M2 lands; today it is
-    /// only the buttons.
-    pub fn set_state(&mut self, state: SessionState, detail: &str) {
-        self.state = state;
-        self.detail = if detail.is_empty() {
-            match state {
-                SessionState::Idle => "Ready".to_string(),
-                SessionState::LoadingModel => "Loading model...".to_string(),
-                SessionState::Transcribing => "Transcribing...".to_string(),
-                SessionState::Error => "Error".to_string(),
-                SessionState::Listening => "Listening".to_string(),
-            }
-        } else {
-            detail.to_string()
-        };
-
-        self.waveform.set_active(state == SessionState::Listening);
-        self.listening_since = if state == SessionState::Listening {
-            Some(Instant::now())
-        } else {
-            None
-        };
-    }
-
-    /// Show a finished transcript with the badges that touched it. Called by the
-    /// session machine once M2 lands; the buttons cannot produce text on their own.
-    #[allow(dead_code)]
-    pub fn show_transcript(&mut self, text: String, overrides: Vec<(String, String)>, ai: bool) {
+    /// Show a finished transcript with the badges that touched it.
+    fn show_transcript(&mut self, text: String, overrides: Vec<(String, String)>, ai: bool) {
         self.transcript = text;
         self.ai_cleaned = ai;
         self.override_badge = if overrides.is_empty() {
@@ -201,18 +159,49 @@ impl Overlay {
         self.text_shown_at = None;
     }
 
-    /// Elapsed listening time as `m:ss`, like the Python 1 s tick.
-    fn elapsed_label(&self) -> String {
-        let seconds = self
-            .listening_since
-            .map(|start| start.elapsed().as_secs())
-            .unwrap_or(0);
-        format!("Listening • {}:{:02}", seconds / 60, seconds % 60)
+    /// Fold everything the session reported since the last frame into the HUD.
+    fn pump_session(&mut self) {
+        for event in self.session.poll() {
+            match event {
+                SessionEvent::State(state, detail) => {
+                    self.state = state;
+                    self.detail = if detail.is_empty() {
+                        "Ready".to_string()
+                    } else {
+                        detail
+                    };
+                    self.waveform.set_active(state.is_listening());
+                    self.listening_since = if state.is_listening() {
+                        Some(Instant::now())
+                    } else {
+                        None
+                    };
+                }
+                SessionEvent::Level(level) => self.waveform.push_level(level),
+                SessionEvent::Transcript {
+                    text,
+                    overrides,
+                    ai_cleaned,
+                } => self.show_transcript(text, overrides, ai_cleaned),
+                SessionEvent::Error(message) => {
+                    self.state = SessionState::Error;
+                    self.detail = message;
+                    self.waveform.set_active(false);
+                    self.listening_since = None;
+                }
+            }
+        }
+        self.state = self.session.state();
     }
 
+    /// Elapsed listening time as `m:ss`, like the Python 1 s tick.
     fn status_text(&self) -> String {
-        if self.state == SessionState::Listening {
-            self.elapsed_label()
+        if self.state.is_listening() {
+            let seconds = self
+                .listening_since
+                .map(|start| start.elapsed().as_secs())
+                .unwrap_or(0);
+            format!("Listening • {}:{:02}", seconds / 60, seconds % 60)
         } else {
             self.detail.clone()
         }
@@ -232,10 +221,11 @@ impl eframe::App for Overlay {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Time-based work: the listening clock repaints every second, and a
-        // finished transcript clears itself after `overlay_text_timeout_s`.
-        if self.state == SessionState::Listening {
-            ctx.request_repaint_after(Duration::from_secs(1));
+        self.pump_session();
+
+        // While listening the meter needs steady frames; the clock needs one a second.
+        if self.state.is_listening() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         let timeout = self.settings.overlay_text_timeout_s;
         if timeout > 0.0 {
@@ -330,7 +320,7 @@ impl Overlay {
             ui.label(
                 egui::RichText::new("●")
                     .size(13.0)
-                    .color(self.state.accent()),
+                    .color(accent(self.state)),
             );
             ui.label(
                 egui::RichText::new(self.status_text())
@@ -351,29 +341,22 @@ impl Overlay {
                 }
                 // The cancel button only exists while listening, so it is both the
                 // visibility test and the click test.
-                if self.state == SessionState::Listening
+                if self.state.is_listening()
                     && ui
                         .small_button("✕")
                         .on_hover_text("Cancel dictation")
                         .clicked()
                 {
-                    self.set_state(SessionState::Idle, "");
+                    self.session.cancel();
                 }
                 if ui
-                    .small_button(self.state.toggle_label())
+                    .small_button(toggle_label(self.state))
                     .on_hover_text("Start / stop dictation")
                     .clicked()
                 {
-                    // Without microphone capture a press can only exercise the
-                    // states, not record. M2 replaces this branch.
-                    let next = if self.state == SessionState::Listening {
-                        SessionState::Idle
-                    } else {
-                        SessionState::Listening
-                    };
-                    self.set_state(next, "");
+                    self.session.toggle();
                 }
-                self.waveform.draw(ui, self.state.accent());
+                self.waveform.draw(ui, accent(self.state));
             });
         });
     }
@@ -457,9 +440,9 @@ mod tests {
     }
 
     #[test]
-    fn listening_label_counts_seconds() {
-        let mut overlay = Overlay::new();
-        overlay.set_state(SessionState::Listening, "");
-        assert!(overlay.status_text().starts_with("Listening • 0:0"));
+    fn a_fresh_overlay_starts_idle() {
+        let overlay = Overlay::new();
+        assert_eq!(overlay.state, SessionState::Idle);
+        assert_eq!(overlay.status_text(), "Ready");
     }
 }

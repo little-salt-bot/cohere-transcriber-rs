@@ -60,14 +60,24 @@ pub fn transcribe_file(wav: &Path, settings: &Settings) -> Result<String> {
     if audio.is_empty() {
         bail!("{} decoded to no samples", wav.display());
     }
+    transcribe_samples(&audio, settings).with_context(|| format!("transcribing {}", wav.display()))
+}
+
+/// Transcribe 16 kHz mono samples that did not come from a file.
+///
+/// Same contract as [`transcribe_file`]: the raw model text, no substitutions.
+/// This is the entry point microphone capture uses.
+pub fn transcribe_samples(audio: &[f32], settings: &Settings) -> Result<String> {
+    if audio.is_empty() {
+        bail!("no samples to transcribe");
+    }
 
     let prompt_ids = prompt::build(&settings.transcript_mode, &settings.language);
-    let vocab = Vocab::from_path(&vocab_path()?)
-        .with_context(|| format!("loading the vocab for {}", wav.display()))?;
+    let vocab = Vocab::from_path(&vocab_path()?).context("loading the vocab")?;
 
     let mut engine = Engine::load()?;
-    let (tokens, timings) = engine.run(&audio, &prompt_ids)?;
-    timings.report(&audio);
+    let (tokens, timings) = engine.run(audio, &prompt_ids)?;
+    timings.report(audio);
 
     Ok(vocab.decode(&tokens))
 }

@@ -17,6 +17,12 @@ pub mod wav;
 #[cfg(feature = "onnx")]
 pub mod asr;
 
+#[cfg(feature = "audio")]
+pub mod audio;
+
+#[cfg(feature = "audio")]
+pub mod session;
+
 // macOS link fix. The prebuilt ONNX Runtime archive for macOS is compiled against a
 // newer compiler-rt than the one the Rust toolchain links, so its CoreML objects
 // reference `___isPlatformVersionAtLeast` (the Mach-O spelling of the C symbol
@@ -48,6 +54,17 @@ pub mod asr {
 
     /// Never returns text. A silent stub would look like a working transcription.
     pub fn transcribe_file(_wav: &Path, _settings: &crate::config::Settings) -> Result<String> {
+        bail!(
+            "this build has no ONNX inference; rebuild with default features. \
+             What is owed is listed in PLAN.md"
+        )
+    }
+
+    /// Same stub for the in-memory entry point microphone capture uses.
+    pub fn transcribe_samples(
+        _audio: &[f32],
+        _settings: &crate::config::Settings,
+    ) -> Result<String> {
         bail!(
             "this build has no ONNX inference; rebuild with default features. \
              What is owed is listed in PLAN.md"

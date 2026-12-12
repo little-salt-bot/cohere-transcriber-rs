@@ -23,7 +23,8 @@ audio = ["dep:cpal"]
 # `glow` (OpenGL) instead of the default `wgpu` backend: wgpu adds roughly a
 # gigabyte of build artifacts and needs Vulkan headers. glow draws the same UI
 # and is what a settings window actually needs.
-gui = ["dep:eframe", "dep:egui"]
+# `gui` pulls `audio` too: the overlay's start button records.
+gui = ["dep:eframe", "dep:egui", "audio"]
 
 [dependencies]
 anyhow = "1"

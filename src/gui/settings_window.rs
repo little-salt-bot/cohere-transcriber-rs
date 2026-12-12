@@ -9,6 +9,7 @@
 //! cleanup pass, OS permission prompts). They render as disabled widgets with a
 //! note saying what they need, rather than as buttons that quietly do nothing.
 
+use cohere_transcriber_rs::audio::{list_microphones, MicrophoneDevice};
 use cohere_transcriber_rs::config::{
     ReplacementRule, Settings, SUPPORTED_LANGUAGES, TRANSCRIPT_CLEAN, TRANSCRIPT_VERBATIM,
 };
@@ -54,6 +55,8 @@ pub struct SettingsApp {
     selected_rule: Option<usize>,
     test_input: String,
     show_api_key: bool,
+    /// Cached: enumerating audio devices every frame would be wasteful.
+    microphones: Vec<MicrophoneDevice>,
     status: String,
 }
 
@@ -76,6 +79,7 @@ impl SettingsApp {
             selected_rule: None,
             test_input: String::new(),
             show_api_key: false,
+            microphones: list_microphones(),
             status: String::new(),
         }
     }
@@ -178,11 +182,20 @@ impl SettingsApp {
         ui.group(|ui| {
             ui.label(egui::RichText::new("Microphone Input").strong());
             ui.horizontal(|ui| {
-                let current = if self.settings.microphone_name.is_empty() {
-                    "System default".to_string()
-                } else {
-                    self.settings.microphone_name.clone()
-                };
+                let current = self
+                    .microphones
+                    .iter()
+                    .find(|device| device.name == self.settings.microphone_name)
+                    .map(|device| device.label())
+                    .unwrap_or_else(|| {
+                        if self.settings.microphone_name.is_empty() {
+                            "System default".to_string()
+                        } else {
+                            // The saved device is gone; say so instead of silently
+                            // pretending the default was chosen all along.
+                            format!("{} (not connected)", self.settings.microphone_name)
+                        }
+                    });
                 egui::ComboBox::from_id_salt("mic")
                     .selected_text(current)
                     .show_ui(ui, |ui| {
@@ -191,19 +204,33 @@ impl SettingsApp {
                             String::new(),
                             "System default",
                         );
+                        for device in &self.microphones {
+                            ui.selectable_value(
+                                &mut self.settings.microphone_name,
+                                device.name.clone(),
+                                device.label(),
+                            );
+                        }
                     });
                 if ui.button("Refresh").clicked() {
-                    self.status =
-                        "Device enumeration needs the `audio` feature (cpal).".to_string();
-                }
-                if ui.button("Test Mic").clicked() {
-                    self.status = "Mic metering needs the `audio` feature (cpal).".to_string();
+                    self.microphones = list_microphones();
+                    self.status = match self.microphones.len() {
+                        0 => "No input devices found.".to_string(),
+                        count => format!("Found {count} input device(s)."),
+                    };
                 }
             });
+            if self.microphones.is_empty() {
+                muted(
+                    ui,
+                    "No microphone detected. Capture falls back to the system default.",
+                );
+            }
+            // The meter needs live capture, which only the overlay runs.
             ui.add(egui::ProgressBar::new(0.0).desired_height(10.0));
             muted(
                 ui,
-                "Input level meter appears once microphone capture exists.",
+                "Live input level shows in the overlay while it is listening.",
             );
         });
 

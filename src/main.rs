@@ -44,6 +44,8 @@ enum Command {
     SettingsPath,
     /// Print the resolved config as JSON.
     Show,
+    /// List the microphone input devices the system reports.
+    Mics,
     /// Download the model graphs and report what is present. Run this once after
     /// installing; `transcribe` also does it on demand.
     Models,
@@ -120,6 +122,22 @@ fn main() -> Result<()> {
         Some(Command::Show) => {
             let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
             println!("{}", serde_json::to_string_pretty(&settings)?);
+        }
+        Some(Command::Mics) => {
+            let microphones = cohere_transcriber_rs::audio::list_microphones();
+            if microphones.is_empty() {
+                println!("No microphone input devices reported.");
+            } else {
+                for device in microphones {
+                    println!(
+                        "{}{}  {} ch, {} Hz",
+                        if device.is_default { "* " } else { "  " },
+                        device.name,
+                        device.channels,
+                        device.default_samplerate
+                    );
+                }
+            }
         }
         Some(Command::Models) => {
             let dir = cohere_transcriber_rs::models::model_dir();
