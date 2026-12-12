@@ -13,7 +13,7 @@ the difference is listed here with the reason.
 | M1 | ONNX inference: features, encoder, cached decoder, greedy loop | transcript equals the Python reference on the FLEURS clip | **done** |
 | M2 | Microphone capture and the push-to-talk session state machine | a press records, a second press transcribes | owed |
 | M3 | Text injection into the focused window | text lands in a terminal on all three OSes | owed |
-| M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | settings GUI **done** (5 tabs, fields persist); overlay and tray owed |
+| M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | settings GUI and overlay **done**; tray owed |
 | M5 | Global hotkeys, IPC control, single instance | `transcriber toggle` drives the running GUI | owed |
 | M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | owed |
 | M7 | Release: signed-off binaries for Linux, Windows, macOS | one press-record-paste cycle per OS | All three build and run in CI; see the floor notes below |
@@ -52,6 +52,10 @@ generates the expected output for a case list; the Rust test asserts against it.
   chooses, and `append_trailing_space` is applied here, not before.
 - **GUI** (`eframe`/`egui`): overlay window (always-on-top, transparent, draggable,
   opacity), tray menu, and the settings dialog with the same five tabs.
+  **Settings dialog and overlay are done.** They run as two processes, not two
+  viewports, because the settings file is already the contract between processes;
+  that keeps the overlay alive when the dialog closes. Tray is still owed: it needs
+  a `tray-icon` dependency and, on Linux, an appindicator host.
 - **Hotkeys** (`global-hotkey`): this is a deliberate departure from the
   `rust-cross-platform-app` skill's OS-owned-hotkey rule. The Python app owns its
   hotkeys in-process and rebinds them from the settings dialog, so parity needs

@@ -1,29 +1,68 @@
-//! The desktop app: settings window, overlay, and tray.
+//! The desktop app: floating overlay and settings window.
 //!
 //! Behind the `gui` feature. Nothing here runs on a headless box, but it must
 //! still *compile* there, which is why it depends on no audio device at build
 //! time.
+//!
+//! Two windows are two processes, not two viewports. The settings file is already
+//! the contract between processes, so a second process is the whole IPC. That
+//! keeps the overlay alive when the dialog closes and avoids sharing mutable
+//! state across egui viewports.
 
-mod settings_window;
+pub mod overlay;
+pub mod settings_window;
 
+pub use overlay::Overlay;
 pub use settings_window::SettingsApp;
 
 use cohere_transcriber_rs::config::{settings_path, Settings};
 
-/// Open the settings window and block until it closes.
-pub fn run() -> eframe::Result<()> {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        // winit's own message names its source file and is unreadable. Say what the
-        // user can act on instead.
-        return Err(eframe::Error::AppCreation(Box::new(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "no display server found. Set DISPLAY or WAYLAND_DISPLAY to open the \
-             settings window, or use the subcommands (`transcriber show`, \
-             `transcriber replace`) on a headless machine.",
-        ))));
+/// winit reports a missing display by naming its own source file. Replace that
+/// with something the user can act on.
+#[cfg(target_os = "linux")]
+fn require_display() -> Result<(), eframe::Error> {
+    if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Ok(());
     }
+    Err(eframe::Error::AppCreation(Box::new(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "no display server found. Set DISPLAY or WAYLAND_DISPLAY, or use the \
+         subcommands (`transcriber show`, `transcriber replace`) on a headless machine.",
+    ))))
+}
 
+#[cfg(not(target_os = "linux"))]
+fn require_display() -> Result<(), eframe::Error> {
+    Ok(())
+}
+
+/// Open the floating overlay and block until it closes.
+pub fn run_overlay() -> eframe::Result<()> {
+    require_display()?;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([460.0, 104.0])
+            .with_min_inner_size([400.0, 64.0])
+            .with_max_inner_size([560.0, 600.0])
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_active(false)
+            .with_title("Cohere Transcriber"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Cohere Transcriber",
+        options,
+        Box::new(|_cc| Ok(Box::new(Overlay::new()))),
+    )
+}
+
+/// Open the settings window and block until it closes.
+pub fn run_settings() -> eframe::Result<()> {
+    require_display()?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([900.0, 640.0])

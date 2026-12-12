@@ -24,6 +24,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open the floating overlay. This is also what no argument does.
+    Overlay,
+    /// Open the settings window.
+    Settings,
     /// Transcribe a WAV file and print the text. No microphone, no injection.
     Transcribe {
         wav: PathBuf,
@@ -37,7 +41,7 @@ enum Command {
     /// Apply the configured replacements to stdin and print the result.
     Replace,
     /// Print the settings file path, and create it with defaults when missing.
-    Settings,
+    SettingsPath,
     /// Print the resolved config as JSON.
     Show,
     /// Download the model graphs and report what is present. Run this once after
@@ -51,7 +55,7 @@ fn main() -> Result<()> {
         None => {
             #[cfg(feature = "gui")]
             {
-                return gui::run().map_err(|error| anyhow::anyhow!("{error}"));
+                return gui::run_overlay().map_err(|error| anyhow::anyhow!("{error}"));
             }
             #[cfg(not(feature = "gui"))]
             {
@@ -59,6 +63,26 @@ fn main() -> Result<()> {
                     "this build has no GUI. Use `transcriber transcribe <file.wav>` for \
                      inference, or rebuild with --features gui."
                 );
+            }
+        }
+        Some(Command::Overlay) => {
+            #[cfg(feature = "gui")]
+            {
+                return gui::run_overlay().map_err(|error| anyhow::anyhow!("{error}"));
+            }
+            #[cfg(not(feature = "gui"))]
+            {
+                anyhow::bail!("this build has no GUI. Rebuild with --features gui.");
+            }
+        }
+        Some(Command::Settings) => {
+            #[cfg(feature = "gui")]
+            {
+                return gui::run_settings().map_err(|error| anyhow::anyhow!("{error}"));
+            }
+            #[cfg(not(feature = "gui"))]
+            {
+                anyhow::bail!("this build has no GUI. Rebuild with --features gui.");
             }
         }
         Some(Command::Transcribe {
@@ -86,7 +110,7 @@ fn main() -> Result<()> {
             let replacer = Replacer::new(&settings.replacements);
             print!("{}", replacer.apply(input.trim_end_matches('\n')).text);
         }
-        Some(Command::Settings) => {
+        Some(Command::SettingsPath) => {
             let path = cohere_transcriber_rs::config::settings_path();
             if !path.exists() {
                 Settings::default().save(&path)?;

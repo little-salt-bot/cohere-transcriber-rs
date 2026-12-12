@@ -17,6 +17,8 @@ run today is file transcription:
 ```bash
 cargo build --release
 
+./target/release/transcriber                           # floating overlay
+./target/release/transcriber settings                  # settings window, 5 tabs
 ./target/release/transcriber models                    # fetch the graphs, one time
 ./target/release/transcriber transcribe clip.wav       # print the text
 TRANSCRIBER_TIMINGS=1 ./target/release/transcriber transcribe clip.wav   # stage times on stderr
@@ -68,7 +70,8 @@ embedded.
 | macOS binary | done, on every push and tag |
 | Microphone capture | owed |
 | Settings GUI, five tabs, same fields as `settings_dialog.py` | done, eframe/egui behind the `gui` feature. Actions that need an unbuilt subsystem render disabled with a note instead of doing nothing |
-| Overlay window, tray icon | owed |
+| Floating overlay: states, 16-bar meter, transcript, override and AI badges, drag to move, position remembered | done, second process, transparent and always-on-top |
+| Tray icon and menu | owed |
 | Global hotkeys, text injection, IPC, single instance | owed |
 | Postprocess chat pass | owed |
 
