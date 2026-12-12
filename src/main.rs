@@ -48,6 +48,15 @@ enum Command {
     Mics,
     /// Check microphone and Accessibility permissions without prompting.
     Permissions,
+    /// Run the AI cleanup pass over text and print the result. For checking an
+    /// endpoint without dictating.
+    Cleanup {
+        /// The text to clean. Omit it to read stdin.
+        text: Option<String>,
+        /// Run even when the pass is switched off in settings.
+        #[arg(long)]
+        force: bool,
+    },
     /// Type text into the focused window, the way a dictation would.
     Type {
         /// The text to type. Quote it: spaces are part of the argument.
@@ -174,6 +183,61 @@ fn main() -> Result<()> {
         Some(Command::Show) => {
             let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
             println!("{}", serde_json::to_string_pretty(&settings)?);
+        }
+        Some(Command::Cleanup { text, force }) => {
+            use std::io::Read;
+
+            let input = match text {
+                Some(text) => text,
+                None => {
+                    let mut buffer = String::new();
+                    std::io::stdin().read_to_string(&mut buffer)?;
+                    buffer.trim_end().to_string()
+                }
+            };
+            if input.trim().is_empty() {
+                anyhow::bail!("nothing to clean: pass text as an argument or on stdin");
+            }
+
+            let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
+            let mut config = settings.postprocess.clone();
+            if force {
+                config.enabled = true;
+            }
+            if !config.enabled {
+                anyhow::bail!(
+                    "AI cleanup is switched off in settings. Turn it on, or pass --force to try \
+                     the configured endpoint anyway."
+                );
+            }
+
+            // A cleanup failure is a real failure here, unlike in a dictation, where
+            // the raw text is still worth typing.
+            let glossary =
+                cohere_transcriber_rs::postprocess::rules_as_glossary(&settings.replacements);
+            let processor = cohere_transcriber_rs::postprocess::PostProcessor::new(&config);
+            let result = processor.process(&input, &glossary);
+            if let Some(error) = result.error {
+                anyhow::bail!("AI cleanup did not run: {error}");
+            }
+            // A skip is not a failure, but printing the input back with no explanation
+            // would look like the pass did nothing.
+            if let Some(reason) = result.skipped {
+                anyhow::bail!(
+                    "AI cleanup was skipped ({reason}); the input is longer than the pass \
+                     accepts, or it was empty."
+                );
+            }
+
+            // Cleaned text on the first line, a one-line summary on stderr, so the
+            // command stays usable in a pipe.
+            println!("{}", result.text);
+            eprintln!(
+                "{} in, {} out, {:.2}s",
+                input.chars().count(),
+                result.text.chars().count(),
+                result.elapsed_s
+            );
         }
         Some(Command::Permissions) => {
             // The probe needs the audio stack, so it lives behind the same feature as
