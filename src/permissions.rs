@@ -198,6 +198,10 @@ where
 }
 
 /// Classify a failed probe on Linux, which has no permission API of its own.
+///
+/// Only Linux calls this: Windows reads the registry and macOS reports what the
+/// probe did, so on those targets the function would be dead code.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn classify_linux_failure(detail: &str) -> PermissionStatus {
     let lower = detail.to_ascii_lowercase();
     let denied = ["permission", "access", "denied", "not allowed"]
@@ -464,6 +468,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     #[test]
     fn linux_classifies_a_permission_error_as_denied() {
         assert_eq!(
@@ -472,6 +477,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     #[test]
     fn linux_classifies_a_missing_device_as_unavailable() {
         // "no such device" is a hardware problem, not a permission one, and saying
@@ -486,6 +492,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     #[test]
     fn an_unrecognised_failure_still_reports_something_actionable() {
         assert_eq!(
