@@ -124,19 +124,28 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&settings)?);
         }
         Some(Command::Mics) => {
-            let microphones = cohere_transcriber_rs::audio::list_microphones();
-            if microphones.is_empty() {
-                println!("No microphone input devices reported.");
-            } else {
-                for device in microphones {
-                    println!(
-                        "{}{}  {} ch, {} Hz",
-                        if device.is_default { "* " } else { "  " },
-                        device.name,
-                        device.channels,
-                        device.default_samplerate
-                    );
+            #[cfg(feature = "audio")]
+            {
+                let microphones = cohere_transcriber_rs::audio::list_microphones();
+                if microphones.is_empty() {
+                    println!("No microphone input devices reported.");
+                } else {
+                    for device in microphones {
+                        println!(
+                            "{}{}  {} ch, {} Hz",
+                            if device.is_default { "* " } else { "  " },
+                            device.name,
+                            device.channels,
+                            device.default_samplerate
+                        );
+                    }
                 }
+            }
+            #[cfg(not(feature = "audio"))]
+            {
+                anyhow::bail!(
+                    "this build has no microphone support. Rebuild with --features audio."
+                );
             }
         }
         Some(Command::Models) => {
