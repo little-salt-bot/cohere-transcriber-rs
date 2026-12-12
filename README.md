@@ -34,8 +34,8 @@ have. `TRANSCRIBER_VOCAB` overrides `assets/vocab.txt` if needed.
 | Token decode from `assets/vocab.txt` | done, tested |
 | WAV input, any rate or channel count, to 16 kHz mono | done, tested |
 | ONNX inference: features, encoder, cached decoder | done, verified against the Python reference transcript |
-| Linux and Windows binaries from CI | done, on every push and tag. Windows ships as a self-contained zip and is executed in CI, not just linked |
-| macOS binary | blocked: prebuilt ONNX Runtime will not link. See PLAN.md |
+| Linux, Windows and macOS binaries from CI | done, on every push and tag. Windows ships as a self-contained zip; all three are executed in CI, not just linked |
+| macOS binary | done, on every push and tag |
 | Microphone capture | owed |
 | Overlay window, tray, settings GUI | owed |
 | Global hotkeys, text injection, IPC, single instance | owed |

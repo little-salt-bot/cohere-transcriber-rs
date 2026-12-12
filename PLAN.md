@@ -16,7 +16,7 @@ the difference is listed here with the reason.
 | M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | owed |
 | M5 | Global hotkeys, IPC control, single instance | `transcriber toggle` drives the running GUI | owed |
 | M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | owed |
-| M7 | Release: signed-off binaries for Linux, Windows, macOS | one press-record-paste cycle per OS | Linux and Windows build in CI; macOS blocked (below) |
+| M7 | Release: signed-off binaries for Linux, Windows, macOS | one press-record-paste cycle per OS | All three build and run in CI; see the floor notes below |
 
 ## Decisions
 
@@ -61,10 +61,9 @@ generates the expected output for a case list; the Rust test asserts against it.
 - **Model download**: fetch the four artifacts from the
   `dictation-handset-models` release into the config dir, with a progress line.
 
-## macOS build blocker
+## macOS: was blocked, now links
 
-`cargo build --release` links on Linux and Windows. On the GitHub macOS runner it
-fails at link time:
+The link used to fail:
 
 ```text
 Undefined symbols for architecture arm64:
@@ -72,20 +71,32 @@ Undefined symbols for architecture arm64:
       onnxruntime::coreml::util::CoreMLVersion() in libort_sys-*.rlib(host_utils.mm.o)
 ```
 
-Raising `MACOSX_DEPLOYMENT_TARGET` from 11.0 to 13.4 removed the per-object "built for
-newer macOS" warnings but not the undefined symbol, and 14.0 did not either. The
-symbol comes from ONNX Runtime's static library; compiler-rt normally provides it, so
-the prebuilt archive and the runner's toolchain disagree about where it lives.
+Cause: ONNX Runtime's prebuilt macOS archive is compiled against a newer compiler-rt
+than the one the Rust toolchain links. Its CoreML objects call the version-availability
+builtin, which the linked compiler-rt does not define.
 
-Two ways out, both real work:
+`MACOSX_DEPLOYMENT_TARGET` was never the problem. Raising it from 11.0 to 13.4 and 14.0
+removed the per-object "built for newer macOS" warnings but not the undefined symbol.
 
-1. Build ONNX Runtime from source with `--disable-coreml`, so the static library holds
-   no availability checks.
-2. Switch the crate to `ort`'s `load-dynamic` feature and ship `libonnxruntime.dylib`
-   inside the app bundle. Costs the single-binary property.
+Fix, in `src/lib.rs`: define the symbol.
 
-The macOS CI job is `continue-on-error` until then, so a tag can still release Linux
-and Windows artifacts.
+```rust
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub extern "C" fn __isPlatformVersionAtLeast(_p: u32, _a: u32, _b: u32, _c: u32) -> i32 { 0 }
+```
+
+Mach-O prepends an underscore to C symbols, so `__isPlatformVersionAtLeast` in Rust
+becomes the exact `___isPlatformVersionAtLeast` the archive references. Returning 0
+reports every version-gated CoreML API as unavailable, which is correct: this crate
+links the CPU provider and never registers the CoreML execution provider.
+
+macOS is gated in CI and executed there (`--version`, `show`, `replace`), not just
+linked. Deployment target stays 13.4 to match the ONNX Runtime archive.
+
+Caveat worth keeping: the value is not load-bearing today because CoreML is never
+requested. If a CoreML execution provider is ever added, this shim must be replaced by
+linking a compiler-rt that actually defines the symbol.
 
 ## The Linux floor
 
