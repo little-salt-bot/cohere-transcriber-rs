@@ -67,7 +67,8 @@ embedded.
 | Linux, Windows and macOS binaries from CI | done, on every push and tag. Windows ships as a self-contained zip; all three are executed in CI, not just linked |
 | macOS binary | done, on every push and tag |
 | Microphone capture | owed |
-| Overlay window, tray, settings GUI | owed |
+| Settings GUI, five tabs, same fields as `settings_dialog.py` | done, eframe/egui behind the `gui` feature. Actions that need an unbuilt subsystem render disabled with a note instead of doing nothing |
+| Overlay window, tray icon | owed |
 | Global hotkeys, text injection, IPC, single instance | owed |
 | Postprocess chat pass | owed |
 

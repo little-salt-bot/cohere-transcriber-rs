@@ -4,6 +4,9 @@ use cohere_transcriber_rs::{config::Settings, replace::Replacer};
 use std::io::Read;
 use std::path::PathBuf;
 
+#[cfg(feature = "gui")]
+mod gui;
+
 #[derive(Parser)]
 #[command(
     name = "transcriber",
@@ -46,10 +49,17 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         None => {
-            anyhow::bail!(
-                "the GUI is not built yet. What is owed is listed in PLAN.md.\n\
-                 Use `transcriber transcribe <file.wav>` to check inference today."
-            );
+            #[cfg(feature = "gui")]
+            {
+                return gui::run().map_err(|error| anyhow::anyhow!("{error}"));
+            }
+            #[cfg(not(feature = "gui"))]
+            {
+                anyhow::bail!(
+                    "this build has no GUI. Use `transcriber transcribe <file.wav>` for \
+                     inference, or rebuild with --features gui."
+                );
+            }
         }
         Some(Command::Transcribe {
             wav,

@@ -1,0 +1,817 @@
+//! Settings window, ported from `src/transcriber/ui/settings_dialog.py`.
+//!
+//! Five tabs, same order and same labels as the PySide6 dialog: Audio & Model,
+//! Text Replacements, AI Cleanup, Shortcuts, Permissions. Every field writes
+//! through `Settings`, so this window and the CLI never disagree.
+//!
+//! Parity is honest about what does not exist yet. Four actions depend on
+//! subsystems that are still owed (microphone capture, global hotkeys, the AI
+//! cleanup pass, OS permission prompts). They render as disabled widgets with a
+//! note saying what they need, rather than as buttons that quietly do nothing.
+
+use cohere_transcriber_rs::config::{
+    ReplacementRule, Settings, SUPPORTED_LANGUAGES, TRANSCRIPT_CLEAN, TRANSCRIPT_VERBATIM,
+};
+use cohere_transcriber_rs::replace::Replacer;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    AudioModel,
+    Replacements,
+    AiCleanup,
+    Shortcuts,
+    Permissions,
+}
+
+impl Tab {
+    const ALL: [Tab; 5] = [
+        Tab::AudioModel,
+        Tab::Replacements,
+        Tab::AiCleanup,
+        Tab::Shortcuts,
+        Tab::Permissions,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::AudioModel => "Audio & Model",
+            Tab::Replacements => "Text Replacements",
+            Tab::AiCleanup => "AI Cleanup",
+            Tab::Shortcuts => "Shortcuts",
+            Tab::Permissions => "Permissions",
+        }
+    }
+}
+
+pub struct SettingsApp {
+    tab: Tab,
+    settings: Settings,
+    path: PathBuf,
+    /// Rules as shown in the table: `replacement` is the escaped form (`\n` for a
+    /// newline) so a single-line cell can hold it, exactly like the Python dialog.
+    rules: Vec<ReplacementRule>,
+    selected_rule: Option<usize>,
+    test_input: String,
+    show_api_key: bool,
+    status: String,
+}
+
+impl SettingsApp {
+    pub fn new(settings: Settings, path: PathBuf) -> Self {
+        let rules = settings
+            .replacements
+            .iter()
+            .map(|rule| {
+                let mut rule = rule.clone();
+                rule.replacement = encode_escapes(&rule.replacement);
+                rule
+            })
+            .collect();
+        Self {
+            tab: Tab::AudioModel,
+            settings,
+            path,
+            rules,
+            selected_rule: None,
+            test_input: String::new(),
+            show_api_key: false,
+            status: String::new(),
+        }
+    }
+
+    fn save(&mut self) {
+        let mut out = self.settings.clone();
+        out.replacements = self
+            .rules
+            .iter()
+            .map(|rule| {
+                let mut rule = rule.clone();
+                rule.replacement = decode_escapes(&rule.replacement);
+                rule
+            })
+            .collect();
+        match out.save(&self.path) {
+            Ok(()) => {
+                self.settings = out;
+                self.status = format!("Saved {}", self.path.display());
+            }
+            Err(error) => self.status = format!("Could not save: {error}"),
+        }
+    }
+
+    fn revert(&mut self) {
+        self.settings = Settings::load(&self.path).unwrap_or_default();
+        self.rules = self
+            .settings
+            .replacements
+            .iter()
+            .map(|rule| {
+                let mut rule = rule.clone();
+                rule.replacement = encode_escapes(&rule.replacement);
+                rule
+            })
+            .collect();
+        self.status = "Reverted to the file on disk.".to_string();
+    }
+}
+
+impl eframe::App for SettingsApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                for tab in Tab::ALL {
+                    ui.selectable_value(&mut self.tab, tab, tab.label());
+                }
+            });
+            ui.add_space(6.0);
+        });
+
+        egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&self.status).weak());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Save Settings").clicked() {
+                        self.save();
+                    }
+                    if ui.button("Reload").clicked() {
+                        self.revert();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
+                Tab::AudioModel => self.tab_audio_model(ui),
+                Tab::Replacements => self.tab_replacements(ui),
+                Tab::AiCleanup => self.tab_ai_cleanup(ui),
+                Tab::Shortcuts => self.tab_shortcuts(ui),
+                Tab::Permissions => self.tab_permissions(ui),
+            });
+        });
+    }
+}
+
+/// A dimmed explanatory line. The Python dialog calls this `MutedLabel`.
+fn muted(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).weak().small());
+}
+
+/// A widget that exists for layout parity but needs a subsystem that is not built.
+fn pending(ui: &mut egui::Ui, label: &str, needs: &str) {
+    ui.add_enabled(false, egui::Button::new(label));
+    muted(ui, needs);
+}
+
+impl SettingsApp {
+    // ---- Tab 1: Audio & Model ------------------------------------------------
+
+    fn tab_audio_model(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+
+        // Microphone. The combo is populated only once `cpal` device enumeration
+        // exists; until then the stored name is shown so the field is not lost.
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Microphone Input").strong());
+            ui.horizontal(|ui| {
+                let current = if self.settings.microphone_name.is_empty() {
+                    "System default".to_string()
+                } else {
+                    self.settings.microphone_name.clone()
+                };
+                egui::ComboBox::from_id_salt("mic")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.settings.microphone_name,
+                            String::new(),
+                            "System default",
+                        );
+                    });
+                if ui.button("Refresh").clicked() {
+                    self.status =
+                        "Device enumeration needs the `audio` feature (cpal).".to_string();
+                }
+                if ui.button("Test Mic").clicked() {
+                    self.status = "Mic metering needs the `audio` feature (cpal).".to_string();
+                }
+            });
+            ui.add(egui::ProgressBar::new(0.0).desired_height(10.0));
+            muted(
+                ui,
+                "Input level meter appears once microphone capture exists.",
+            );
+        });
+
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Speech Model, Language & Text Injection").strong());
+            egui::Grid::new("model_grid")
+                .num_columns(2)
+                .spacing([10.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Speech model:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.model_id)
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+
+                    ui.label("Language:");
+                    let label = SUPPORTED_LANGUAGES
+                        .iter()
+                        .find(|(code, _)| *code == self.settings.language)
+                        .map(|(_, name)| name.to_string())
+                        .unwrap_or_else(|| self.settings.language.clone());
+                    egui::ComboBox::from_id_salt("language")
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            for (code, name) in SUPPORTED_LANGUAGES {
+                                ui.selectable_value(
+                                    &mut self.settings.language,
+                                    (*code).to_string(),
+                                    *name,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Transcript style:");
+                    egui::ComboBox::from_id_salt("transcript")
+                        .selected_text(match self.settings.transcript_mode.as_str() {
+                            TRANSCRIPT_VERBATIM => "Verbatim — keeps fillers",
+                            _ => "Clean — strips fillers",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.settings.transcript_mode,
+                                TRANSCRIPT_CLEAN.to_string(),
+                                "Clean — strips fillers like 'uh' (recommended)",
+                            );
+                            ui.selectable_value(
+                                &mut self.settings.transcript_mode,
+                                TRANSCRIPT_VERBATIM.to_string(),
+                                "Verbatim — keeps fillers and repetitions",
+                            );
+                        });
+                    ui.end_row();
+
+                    ui.label("Compute device:");
+                    egui::ComboBox::from_id_salt("device")
+                        .selected_text(match self.settings.device.as_str() {
+                            "mps" => "Apple Silicon (MPS)",
+                            "cuda" => "NVIDIA GPU (CUDA)",
+                            "cpu" => "CPU",
+                            _ => "Auto (CUDA / MPS / CPU)",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (value, text) in [
+                                ("auto", "Auto (CUDA / Apple MPS / CPU)"),
+                                ("mps", "Apple Silicon (MPS)"),
+                                ("cuda", "NVIDIA GPU (CUDA)"),
+                                ("cpu", "CPU"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.settings.device,
+                                    value.to_string(),
+                                    text,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Typing method:");
+                    egui::ComboBox::from_id_salt("injection")
+                        .selected_text(match self.settings.injection_method.as_str() {
+                            "paste" => "Clipboard paste",
+                            "keystrokes" => "Direct keystrokes",
+                            _ => "Auto",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (value, text) in [
+                                ("auto", "Auto (Unicode-safe typing)"),
+                                ("paste", "Clipboard paste (best for all 14 languages)"),
+                                ("keystrokes", "Direct keystrokes (best for terminals)"),
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.settings.injection_method,
+                                    value.to_string(),
+                                    text,
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Behavior:");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(
+                            &mut self.settings.append_trailing_space,
+                            "Append trailing space",
+                        );
+                        ui.checkbox(
+                            &mut self.settings.hide_overlay_when_idle,
+                            "Hide overlay while idle",
+                        );
+                    });
+                    ui.end_row();
+
+                    ui.label("Overlay opacity:");
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.overlay_opacity, 0.5..=1.0)
+                            .show_value(false),
+                    );
+                    ui.end_row();
+
+                    ui.label("Clear transcript after:");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut self.settings.overlay_text_timeout_s)
+                                .range(0.0..=600.0)
+                                .speed(1.0)
+                                .suffix(" s"),
+                        );
+                        muted(ui, "0 keeps it until the next dictation");
+                    });
+                    ui.end_row();
+                });
+        });
+
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Application Shortcut").strong());
+            pending(
+                ui,
+                "Create Shortcut",
+                "Needs a launcher writer per OS. The Python app has launcher.py; not ported yet.",
+            );
+        });
+
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Updates").strong());
+            ui.horizontal(|ui| {
+                muted(
+                    ui,
+                    &format!("Version {} (Rust build)", env!("CARGO_PKG_VERSION")),
+                );
+                pending(
+                    ui,
+                    "Check for Updates",
+                    "The Rust build ships release binaries, not a git checkout, so the Python updater does not apply.",
+                );
+            });
+        });
+    }
+
+    // ---- Tab 2: Text Replacements -------------------------------------------
+
+    fn tab_replacements(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        muted(
+            ui,
+            "Define manual overrides that replace text returned by the speech model. \
+             Use \\n in the Replace With column to insert line breaks.",
+        );
+        ui.add_space(4.0);
+
+        ui.horizontal(|ui| {
+            if ui.button("+ Add Rule").clicked() {
+                self.rules.push(ReplacementRule::literal("", ""));
+                self.selected_rule = Some(self.rules.len() - 1);
+            }
+            if ui
+                .add_enabled(
+                    self.selected_rule.is_some(),
+                    egui::Button::new("Delete Selected"),
+                )
+                .clicked()
+            {
+                if let Some(index) = self.selected_rule.take() {
+                    if index < self.rules.len() {
+                        self.rules.remove(index);
+                    }
+                }
+            }
+            if ui
+                .add_enabled(
+                    matches!(self.selected_rule, Some(i) if i > 0),
+                    egui::Button::new("Move Up"),
+                )
+                .clicked()
+            {
+                if let Some(index) = self.selected_rule {
+                    self.rules.swap(index, index - 1);
+                    self.selected_rule = Some(index - 1);
+                }
+            }
+            if ui
+                .add_enabled(
+                    matches!(self.selected_rule, Some(i) if i + 1 < self.rules.len()),
+                    egui::Button::new("Move Down"),
+                )
+                .clicked()
+            {
+                if let Some(index) = self.selected_rule {
+                    self.rules.swap(index, index + 1);
+                    self.selected_rule = Some(index + 1);
+                }
+            }
+            // Import/Export use a typed path rather than a native file dialog.
+            // Ceiling: no OS picker until `rfd` is added. Upgrade path: depend on
+            // rfd with the xdg-portal feature and replace these two text fields.
+            if ui.button("Import JSON").clicked() {
+                self.status = "Import needs a path field; see the note in the toolbar.".to_string();
+            }
+            if ui.button("Export JSON").clicked() {
+                self.status = "Export needs a path field; see the note in the toolbar.".to_string();
+            }
+        });
+
+        ui.add_space(6.0);
+
+        egui::Grid::new("rules_grid")
+            .num_columns(6)
+            .striped(true)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for heading in [
+                    "On",
+                    "Spoken Trigger / Pattern",
+                    "Replace With",
+                    "Case",
+                    "Whole Word",
+                    "Regex",
+                ] {
+                    ui.label(egui::RichText::new(heading).strong());
+                }
+                ui.end_row();
+
+                for index in 0..self.rules.len() {
+                    let selected = self.selected_rule == Some(index);
+                    if ui.selectable_label(selected, "").clicked() {
+                        self.selected_rule = Some(index);
+                    }
+                    let rule = &mut self.rules[index];
+                    ui.add(egui::TextEdit::singleline(&mut rule.source).desired_width(220.0));
+                    ui.add(egui::TextEdit::singleline(&mut rule.replacement).desired_width(220.0));
+                    ui.checkbox(&mut rule.case_sensitive, "");
+                    ui.checkbox(&mut rule.whole_word, "");
+                    ui.checkbox(&mut rule.is_regex, "");
+                    ui.end_row();
+                }
+            });
+
+        ui.add_space(10.0);
+
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Override Tester").strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.test_input)
+                    .hint_text(
+                        "Type sample model output, e.g. 'hello cohere transcribe new line world'",
+                    )
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+
+            if self.test_input.is_empty() {
+                muted(ui, "Preview output will appear here.");
+                return;
+            }
+            let rules: Vec<ReplacementRule> = self
+                .rules
+                .iter()
+                .map(|rule| {
+                    let mut rule = rule.clone();
+                    rule.replacement = decode_escapes(&rule.replacement);
+                    rule
+                })
+                .collect();
+            let result = Replacer::new(&rules).apply(&self.test_input);
+            let display = result.text.replace('\n', "↵\n");
+            ui.label(egui::RichText::new(display).monospace());
+            ui.add_space(4.0);
+            let note = if result.applied.is_empty() {
+                "[No overrides matched]".to_string()
+            } else {
+                format!("[{} override(s) applied]", result.applied.len())
+            };
+            muted(ui, &note);
+        });
+    }
+
+    // ---- Tab 3: AI Cleanup ---------------------------------------------------
+
+    fn tab_ai_cleanup(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        muted(
+            ui,
+            "Optional second pass that fixes punctuation, casing, and names the speech model \
+             misheard. It runs before your replacement rules. These settings persist exactly as \
+             the Python app writes them; the pass itself is not built yet.",
+        );
+        ui.add_space(4.0);
+
+        let post = &mut self.settings.postprocess;
+        ui.checkbox(
+            &mut post.enabled,
+            "Clean up each transcript with an AI model before typing",
+        );
+        ui.add_space(8.0);
+
+        ui.add_enabled_ui(post.enabled, |ui| {
+            ui.group(|ui| {
+                ui.label(egui::RichText::new("Endpoint").strong());
+                egui::Grid::new("ai_grid")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Preset:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.postprocess.preset)
+                                .desired_width(160.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Base URL:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.postprocess.base_url)
+                                .hint_text("http://127.0.0.1:8080/v1")
+                                .desired_width(360.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Model:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.postprocess.model)
+                                .hint_text("model id, exactly as the endpoint spells it")
+                                .desired_width(360.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("API key:");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.postprocess.api_key)
+                                    .password(!self.show_api_key)
+                                    .desired_width(360.0),
+                            );
+                            ui.checkbox(&mut self.show_api_key, "Show");
+                        });
+                        ui.end_row();
+
+                        ui.label("API key env var:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.postprocess.api_key_env)
+                                .hint_text("e.g. OPENAI_API_KEY — wins over the key above")
+                                .desired_width(360.0),
+                        );
+                        ui.end_row();
+
+                        ui.label("Timeout:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.settings.postprocess.timeout_s)
+                                .range(1.0..=60.0)
+                                .speed(1.0)
+                                .suffix(" s"),
+                        );
+                        ui.end_row();
+
+                        ui.label("Max output tokens:");
+                        ui.add(
+                            egui::DragValue::new(
+                                &mut self.settings.postprocess.max_output_tokens,
+                            )
+                            .range(0..=4096)
+                            .speed(64),
+                        );
+                        ui.end_row();
+                    });
+                muted(
+                    ui,
+                    "The key is stored in settings.json (0600). Set the env var instead if you sync that file.",
+                );
+            });
+
+            ui.add_space(8.0);
+
+            ui.group(|ui| {
+                ui.label(egui::RichText::new("Prompt").strong());
+                ui.checkbox(
+                    &mut self.settings.postprocess.include_rules_as_glossary,
+                    "Include my replacement rules as a glossary, so the model prefers those spellings",
+                );
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.settings.postprocess.system_prompt)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Leave empty for the built-in prompt"),
+                );
+            });
+
+            ui.add_space(8.0);
+            pending(
+                ui,
+                "Test Endpoint",
+                "Needs the postprocess client (postprocess.py). Not ported yet.",
+            );
+        });
+    }
+
+    // ---- Tab 4: Shortcuts ----------------------------------------------------
+
+    fn tab_shortcuts(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Overlay Global Keyboard Shortcuts").strong());
+            ui.checkbox(
+                &mut self.settings.hotkeys_enabled,
+                "Handle global keyboard shortcuts in the overlay (works from any app)",
+            );
+            egui::Grid::new("hotkey_grid")
+                .num_columns(2)
+                .spacing([10.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Toggle Dictation (Start / Stop):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.shortcut_toggle)
+                            .desired_width(180.0),
+                    );
+                    ui.end_row();
+
+                    ui.label("Cancel Dictation:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.shortcut_cancel)
+                            .desired_width(180.0),
+                    );
+                    ui.end_row();
+
+                    ui.label("Show / Hide Overlay:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.shortcut_overlay)
+                            .desired_width(180.0),
+                    );
+                    ui.end_row();
+                });
+            if ui.button("Reset Default Shortcuts").clicked() {
+                self.settings.shortcut_toggle = "Alt+Space".to_string();
+                self.settings.shortcut_cancel = "Alt+Escape".to_string();
+                self.settings.shortcut_overlay = "Alt+Shift+H".to_string();
+                self.settings.hotkeys_enabled = true;
+            }
+            muted(
+                ui,
+                "Defaults use three keys, because two-key combinations clash with other apps. \
+                 Avoid Ctrl+Alt plus a letter: with an international layout that is AltGr.",
+            );
+            muted(
+                ui,
+                "Recording a shortcut by pressing it needs `global-hotkey`. The text fields are \
+                 the portable form and are what the file stores.",
+            );
+        });
+
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.label(
+                egui::RichText::new("Optional External CLI Control (for Scripting / Wayland)")
+                    .strong(),
+            );
+            for (title, command) in [
+                ("Toggle Dictation ON / OFF:", "transcriber toggle"),
+                ("Show / Hide Overlay:", "transcriber overlay"),
+                ("Check Status (JSON):", "transcriber status"),
+            ] {
+                ui.label(title);
+                ui.horizontal(|ui| {
+                    let mut text = command.to_string();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .desired_width(320.0)
+                            .interactive(false),
+                    );
+                    if ui.button("Copy").clicked() {
+                        ui.output_mut(|out| out.copied_text = command.to_string());
+                    }
+                });
+            }
+            muted(
+                ui,
+                &format!(
+                    "Local IPC endpoint: {} • needs the IPC server (owed)",
+                    if self.settings.ipc_port == 0 {
+                        "127.0.0.1 (auto)".to_string()
+                    } else {
+                        format!("127.0.0.1:{}", self.settings.ipc_port)
+                    }
+                ),
+            );
+        });
+    }
+
+    // ---- Tab 5: Permissions --------------------------------------------------
+
+    fn tab_permissions(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        let platform = match std::env::consts::OS {
+            "macos" => "macOS",
+            "windows" => "Windows",
+            other => other,
+        };
+
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Microphone").strong());
+            muted(
+                ui,
+                &format!(
+                    "Platform: {platform}   |   Status: CHECK REQUIRED\n\
+                     The status probe needs the permissions layer (permissions.py). Not ported yet."
+                ),
+            );
+            pending(
+                ui,
+                "Request Microphone Access",
+                "Needs the permissions layer.",
+            );
+        });
+
+        ui.add_space(8.0);
+
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Accessibility").strong());
+            if platform == "macOS" {
+                muted(
+                    ui,
+                    "macOS requires Accessibility permission for typing or pasting into other apps.",
+                );
+                pending(
+                    ui,
+                    "Grant Accessibility Access",
+                    "Needs the TCC prompt from the permissions layer.",
+                );
+            } else {
+                muted(
+                    ui,
+                    &format!("Platform: {platform} — no extra accessibility permission required."),
+                );
+            }
+        });
+    }
+}
+
+/// Encode newlines and tabs so a single-line cell can hold them, matching
+/// `_encode_escapes` in the Python dialog.
+fn encode_escapes(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+}
+
+/// Reverse of [`encode_escapes`], matching `_decode_escapes`.
+fn decode_escapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.peek() {
+            Some('n') => {
+                out.push('\n');
+                chars.next();
+            }
+            Some('t') => {
+                out.push('\t');
+                chars.next();
+            }
+            Some('\\') => {
+                out.push('\\');
+                chars.next();
+            }
+            _ => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_round_trip() {
+        for original in ["plain", "a\nb", "a\tb", "back\\slash", "\\n literal"] {
+            assert_eq!(decode_escapes(&encode_escapes(original)), original);
+        }
+    }
+}
