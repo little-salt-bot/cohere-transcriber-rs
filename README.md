@@ -34,7 +34,7 @@ have. `TRANSCRIBER_VOCAB` overrides `assets/vocab.txt` if needed.
 | Token decode from `assets/vocab.txt` | done, tested |
 | WAV input, any rate or channel count, to 16 kHz mono | done, tested |
 | ONNX inference: features, encoder, cached decoder | done, verified against the Python reference transcript |
-| Linux and Windows binaries from CI | done, on every push and tag |
+| Linux and Windows binaries from CI | done, on every push and tag. Windows ships as a self-contained zip and is executed in CI, not just linked |
 | macOS binary | blocked: prebuilt ONNX Runtime will not link. See PLAN.md |
 | Microphone capture | owed |
 | Overlay window, tray, settings GUI | owed |
@@ -52,6 +52,11 @@ have. `TRANSCRIBER_VOCAB` overrides `assets/vocab.txt` if needed.
   `PLAN.md`, "The Linux floor", for what would be needed to lower it.
 - macOS: 13.4 (Ventura) or newer. The prebuilt ONNX Runtime is compiled for that
   deployment target, and the CI sets `MACOSX_DEPLOYMENT_TARGET=13.4` to match.
+- Windows: 10 version 1903 or newer. The zip already contains the VC++ runtime
+  (`msvcp140`, `msvcp140_1`, `vcruntime140`, `vcruntime140_1`), so no Redistributable
+  install and no admin rights are needed. `DirectML.dll` comes from the OS, so bare
+  Server SKUs without that component cannot load the model. See `PLAN.md`,
+  "The Windows runtime".
 - About 700 MB of disk for the model graphs, plus 2 GB for `target/`.
 
 ## Inference model
