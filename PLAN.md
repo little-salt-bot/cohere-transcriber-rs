@@ -113,6 +113,41 @@ Note: switching `ort` to `tls-rustls` removed OpenSSL from the build graph entir
 `ort`'s default features enable `tls-native`, which pulls `native-tls` -> `openssl-sys`
 for a dependency that only downloads the ONNX Runtime archive at build time.
 
+## The Windows runtime
+
+Measured from the published `.exe` with `dumpbin /dependents`:
+
+| Import | Kind | Shipped? |
+| --- | --- | --- |
+| `MSVCP140.dll`, `MSVCP140_1.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` | VC++ runtime | Yes, app-local in the zip |
+| `api-ms-win-crt-*.dll` | Universal CRT | OS component, Windows 10+ |
+| `DirectML.dll`, `d3d12.dll`, `dxgi.dll` | ONNX Runtime DirectML EP | OS component, Windows 10 1903+ |
+| `KERNEL32`, `SHELL32`, `OLE32`, `ADVAPI32`, `SETUPAPI`, `dbghelp`, `bcryptprimitives` | Windows | OS components |
+
+`+crt-static` cannot remove the VC++ runtime imports. Tried it; the link fails:
+
+```text
+libort_sys-*.rlib(parser.obj) : error LNK2001: unresolved external symbol __imp_strtol
+libort_sys-*.rlib(re2.obj) : error LNK2001: unresolved external symbol __imp_strtol
+libort_sys-*.rlib(thread_utils.obj) : error LNK2001: unresolved external symbol __imp_tolower
+libort_sys-*.rlib(env.cc.obj) : error LNK2019: unresolved external symbol __imp__wsopen_s
+```
+
+The `__imp_` prefix means ONNX Runtime's objects expect those symbols as DLL imports.
+Its prebuilt archive is compiled `/MD`, so a static CRT has no import thunk to give
+them. The runtime requirement belongs to ONNX Runtime, exactly like the Linux glibc
+floor, and the same conclusion applies: only an ORT rebuilt from source would change it.
+
+Instead the Windows artifact ships the redistributable DLLs beside the exe
+(`msvcp140`, `msvcp140_1`, `vcruntime140`, `vcruntime140_1`). App-local deployment
+needs no admin install. The CI step fails if any of the four is missing.
+
+Minimum target: **Windows 10 1903 or later**, for the Universal CRT and `DirectML.dll`.
+Server SKUs without the DirectML component will not load the model.
+
+Windows is now *executed* in CI, not just linked: `--version`, `show` (exercises the
+`%APPDATA%` config path) and `replace` (regex engine on stdin) all run.
+
 ## Ceilings worth naming
 
 - Linear resampling has no anti-alias filter. Fine for speech into 16 kHz; `rubato` is
