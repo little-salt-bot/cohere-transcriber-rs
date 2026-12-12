@@ -43,6 +43,8 @@ have. `TRANSCRIBER_VOCAB` overrides `assets/vocab.txt` if needed.
 
 - Rust 1.80 or newer (`rustup` is the easy path).
 - Linux only: `pkg-config` and `libasound2-dev` when building the `audio` feature.
+- macOS: 13.4 (Ventura) or newer. The prebuilt ONNX Runtime is compiled for that
+  deployment target, and the CI sets `MACOSX_DEPLOYMENT_TARGET=13.4` to match.
 - About 700 MB of disk for the model graphs, plus 2 GB for `target/`.
 
 ## Inference model
