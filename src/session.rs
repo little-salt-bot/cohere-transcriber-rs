@@ -149,11 +149,23 @@ impl DictationSession {
                                 (applied.matched_text.clone(), applied.replacement.clone())
                             })
                             .collect();
+                        let typed = result.text.clone();
                         let _ = sender.send(SessionEvent::Transcript {
                             text: result.text,
                             overrides,
                             ai_cleaned: false,
                         });
+
+                        // Injection runs last, on this worker, so a slow target app
+                        // cannot stall the overlay.
+                        #[cfg(feature = "inject")]
+                        if let Err(error) = inject_transcript(&settings, &typed) {
+                            let _ = sender.send(SessionEvent::Error(format!("{error:#}")));
+                            return;
+                        }
+                        #[cfg(not(feature = "inject"))]
+                        let _ = typed;
+
                         let _ = sender
                             .send(SessionEvent::State(SessionState::Idle, "Done".to_string()));
                     }
@@ -220,6 +232,26 @@ impl DictationSession {
 /// Below the minimum the model would be reasoning about silence.
 fn too_short(samples: &[f32]) -> bool {
     samples.len() < (TARGET_SAMPLE_RATE as f32 * MIN_SPEECH_SECONDS) as usize
+}
+
+/// Apply `append_trailing_space` and type the transcript into the focused window.
+///
+/// The trailing space is added here rather than before the replacement rules, so a
+/// rule can never match across it. Same order as the Python session.
+#[cfg(feature = "inject")]
+fn inject_transcript(settings: &Settings, text: &str) -> anyhow::Result<()> {
+    let mut to_type = text.to_string();
+    if settings.append_trailing_space
+        && !to_type.is_empty()
+        && !to_type.ends_with('\n')
+        && !to_type.ends_with(' ')
+    {
+        to_type.push(' ');
+    }
+    if to_type.is_empty() {
+        return Ok(());
+    }
+    crate::inject::TextInjector::new(&settings.injection_method).inject(&to_type)
 }
 
 #[cfg(test)]

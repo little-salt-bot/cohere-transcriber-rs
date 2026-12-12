@@ -46,6 +46,11 @@ enum Command {
     Show,
     /// List the microphone input devices the system reports.
     Mics,
+    /// Type text into the focused window, the way a dictation would.
+    Type {
+        /// The text to type. Quote it: spaces are part of the argument.
+        text: String,
+    },
     /// Download the model graphs and report what is present. Run this once after
     /// installing; `transcribe` also does it on demand.
     Models,
@@ -146,6 +151,24 @@ fn main() -> Result<()> {
                 anyhow::bail!(
                     "this build has no microphone support. Rebuild with --features audio."
                 );
+            }
+        }
+        Some(Command::Type { text }) => {
+            #[cfg(feature = "inject")]
+            {
+                let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
+                let mut injector =
+                    cohere_transcriber_rs::inject::TextInjector::new(&settings.injection_method);
+                injector.inject(&text).context("typing the text")?;
+                println!(
+                    "Typed {} character(s) using the '{}' method.",
+                    text.chars().count(),
+                    settings.injection_method
+                );
+            }
+            #[cfg(not(feature = "inject"))]
+            {
+                anyhow::bail!("this build cannot type. Rebuild with --features inject.");
             }
         }
         Some(Command::Models) => {

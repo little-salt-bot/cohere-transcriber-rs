@@ -12,7 +12,7 @@ the difference is listed here with the reason.
 | M0 | Logic surface: settings, replacements, prompt, vocab, WAV | `cargo test --no-default-features` green | **done** |
 | M1 | ONNX inference: features, encoder, cached decoder, greedy loop | transcript equals the Python reference on the FLEURS clip | **done** |
 | M2 | Microphone capture and the push-to-talk session state machine | a press records, a second press transcribes | **done**; the model is reloaded per transcription, so the first one after launch is slow |
-| M3 | Text injection into the focused window | text lands in a terminal on all three OSes | owed |
+| M3 | Text injection into the focused window | text lands in a terminal on all three OSes | **done**; `transcriber type "..."` checks it without the GUI |
 | M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | settings GUI and overlay **done**; tray owed |
 | M5 | Global hotkeys, IPC control, single instance | `transcriber toggle` drives the running GUI | owed |
 | M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | owed |

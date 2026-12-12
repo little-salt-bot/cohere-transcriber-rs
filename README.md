@@ -20,6 +20,7 @@ cargo build --release
 ./target/release/transcriber                           # floating overlay
 ./target/release/transcriber settings                  # settings window, 5 tabs
 ./target/release/transcriber mics                      # list input devices
+./target/release/transcriber type "hello there"        # type into the focused window
 ./target/release/transcriber models                    # fetch the graphs, one time
 ./target/release/transcriber transcribe clip.wav       # print the text
 TRANSCRIBER_TIMINGS=1 ./target/release/transcriber transcribe clip.wav   # stage times on stderr
@@ -74,7 +75,8 @@ embedded.
 | Settings GUI, five tabs, same fields as `settings_dialog.py` | done, eframe/egui behind the `gui` feature. Actions that need an unbuilt subsystem render disabled with a note instead of doing nothing |
 | Floating overlay: states, 16-bar meter, transcript, override and AI badges, drag to move, position remembered | done, second process, transparent and always-on-top |
 | Tray icon and menu | owed |
-| Global hotkeys, text injection, IPC, single instance | owed |
+| Text injection, keystrokes or clipboard paste, chosen by `auto` on length/unicode/newlines | done, `enigo` + `arboard` behind the `inject` feature. Clipboard is restored 250 ms after the paste |
+| Global hotkeys, IPC, single instance | owed |
 | Postprocess chat pass | owed |
 
 ## Requirements

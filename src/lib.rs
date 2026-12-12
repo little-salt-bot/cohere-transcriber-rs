@@ -23,6 +23,9 @@ pub mod audio;
 #[cfg(feature = "audio")]
 pub mod session;
 
+#[cfg(feature = "inject")]
+pub mod inject;
+
 // macOS link fix. The prebuilt ONNX Runtime archive for macOS is compiled against a
 // newer compiler-rt than the one the Rust toolchain links, so its CoreML objects
 // reference `___isPlatformVersionAtLeast` (the Mach-O spelling of the C symbol
