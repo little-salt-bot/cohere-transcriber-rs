@@ -21,6 +21,8 @@ cargo build --release
 ./target/release/transcriber settings                  # settings window, 5 tabs
 ./target/release/transcriber mics                      # list input devices
 ./target/release/transcriber type "hello there"        # type into the focused window
+./target/release/transcriber toggle                    # start / stop the running app
+./target/release/transcriber status                    # its state, as JSON
 ./target/release/transcriber models                    # fetch the graphs, one time
 ./target/release/transcriber transcribe clip.wav       # print the text
 TRANSCRIBER_TIMINGS=1 ./target/release/transcriber transcribe clip.wav   # stage times on stderr
@@ -76,7 +78,9 @@ embedded.
 | Floating overlay: states, 16-bar meter, transcript, override and AI badges, drag to move, position remembered | done, second process, transparent and always-on-top |
 | Tray icon and menu | owed |
 | Text injection, keystrokes or clipboard paste, chosen by `auto` on length/unicode/newlines | done, `enigo` + `arboard` behind the `inject` feature. Clipboard is restored 250 ms after the paste |
-| Global hotkeys, IPC, single instance | owed |
+| Global hotkeys, rebound from the settings dialog | done, `global-hotkey`, in-process like the Python app |
+| Control channel: loopback HTTP, bearer token in a 0600 file, `toggle`/`start`/`stop`/`cancel`/`status`/`ping` | done, hand-rolled server, no HTTP dependency. Round-trip is unit-tested |
+| Single instance: a second launch forwards `show` to the running copy and exits | done, decided by whether the control channel answers |
 | Postprocess chat pass | owed |
 
 ## Requirements

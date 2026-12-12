@@ -7,9 +7,13 @@
 //! The window is transparent, so the card draws its own background.
 
 use cohere_transcriber_rs::config::{settings_path, Settings};
+use cohere_transcriber_rs::ipc;
 use cohere_transcriber_rs::session::{DictationSession, SessionEvent, SessionState};
 use std::collections::VecDeque;
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
+
+use super::hotkeys::{Action, Hotkeys};
 
 /// Accent colour per state. Matches the Python `color_map`.
 fn accent(state: SessionState) -> egui::Color32 {
@@ -29,6 +33,17 @@ fn toggle_label(state: SessionState) -> &'static str {
         SessionState::LoadingModel => "Loading...",
         SessionState::Transcribing => "Working...",
         SessionState::Idle | SessionState::Error => "Start",
+    }
+}
+
+/// The label for a state, matching the Python enum's values.
+fn state_name(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Idle => "idle",
+        SessionState::LoadingModel => "loading_model",
+        SessionState::Listening => "listening",
+        SessionState::Transcribing => "transcribing",
+        SessionState::Error => "error",
     }
 }
 
@@ -109,11 +124,36 @@ pub struct Overlay {
     pub open_settings: bool,
     /// The window is placed on the first frame, once the monitor size is known.
     positioned: bool,
+    /// Holds the control channel open for the life of the window. `None` when the
+    /// port could not be bound; the overlay still works, only the CLI cannot reach it.
+    _ipc_server: Option<ipc::Server>,
+    ipc_requests: Receiver<ipc::Request>,
+    /// Global shortcuts. Holds the registrations alive for the whole run.
+    hotkeys: Hotkeys,
 }
 
 impl Overlay {
     pub fn new() -> Self {
         let settings = Settings::load(&settings_path()).unwrap_or_default();
+
+        let (request_tx, ipc_requests) = channel();
+        let _ipc_server = match ipc::Server::start(settings.ipc_port, request_tx) {
+            Ok(server) => Some(server),
+            Err(error) => {
+                // Not fatal: the window still records and types. Say so on stderr
+                // instead of failing to start.
+                eprintln!("warning: control channel unavailable: {error:#}");
+                None
+            }
+        };
+
+        // Shortcut problems are reported, never fatal: a key held by another program
+        // must not stop dictation.
+        let (hotkeys, problems) = Hotkeys::new(&settings);
+        for problem in problems {
+            eprintln!("warning: {problem}");
+        }
+
         Self {
             session: DictationSession::new(settings.clone()),
             settings,
@@ -127,6 +167,9 @@ impl Overlay {
             text_shown_at: None,
             open_settings: false,
             positioned: false,
+            _ipc_server,
+            ipc_requests,
+            hotkeys,
         }
     }
 
@@ -194,6 +237,51 @@ impl Overlay {
         self.state = self.session.state();
     }
 
+    /// Act on a pressed global shortcut.
+    fn handle_hotkeys(&mut self) {
+        for action in self.hotkeys.poll() {
+            match action {
+                Action::Toggle => self.session.toggle(),
+                Action::Cancel => self.session.cancel(),
+                // There is no tray yet, so the overlay has nowhere to hide to and
+                // nothing to restore. The binding stays registered so the settings
+                // dialog keeps telling the truth about what is bound.
+                Action::Overlay => {}
+            }
+        }
+    }
+
+    /// Act on control-channel requests, so an OS shortcut manager can drive the app.
+    fn handle_ipc(&mut self) {
+        while let Ok(request) = self.ipc_requests.try_recv() {
+            match request.command {
+                ipc::Command::Toggle => self.session.toggle(),
+                ipc::Command::Start => self.session.start(),
+                ipc::Command::Stop => self.session.stop(),
+                ipc::Command::Cancel => self.session.cancel(),
+                ipc::Command::Settings => self.open_settings = true,
+                ipc::Command::Status => {
+                    if let Some(reply) = request.reply {
+                        let detail = serde_json::to_string(&self.detail)
+                            .unwrap_or_else(|_| "\"\"".to_string());
+                        let _ = reply.send(format!(
+                            r#"{{"state":"{}","detail":{detail},"listening":{}}}"#,
+                            state_name(self.state),
+                            self.state.is_listening()
+                        ));
+                    }
+                }
+                // The window is always visible and always in front, and there is no
+                // tray yet to restore it from, so these have nothing to do.
+                ipc::Command::Overlay | ipc::Command::Show | ipc::Command::Ping => {
+                    if let Some(reply) = request.reply {
+                        let _ = reply.send(r#"{"visible":true}"#.to_string());
+                    }
+                }
+            }
+        }
+    }
+
     /// Elapsed listening time as `m:ss`, like the Python 1 s tick.
     fn status_text(&self) -> String {
         if self.state.is_listening() {
@@ -221,6 +309,13 @@ impl eframe::App for Overlay {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The control channel answers on another thread, so the event loop has to
+        // look again even when nothing is being clicked. 100 ms is plenty for a key
+        // press to feel immediate, and it also keeps the listening clock moving.
+        ctx.request_repaint_after(Duration::from_millis(100));
+
+        self.handle_ipc();
+        self.handle_hotkeys();
         self.pump_session();
 
         // While listening the meter needs steady frames; the clock needs one a second.

@@ -51,9 +51,52 @@ enum Command {
         /// The text to type. Quote it: spaces are part of the argument.
         text: String,
     },
+    /// Start dictation in the running app.
+    Toggle,
+    /// Start dictation in the running app and leave it recording.
+    Start,
+    /// Stop dictation and transcribe.
+    Stop,
+    /// Throw away the current recording.
+    Cancel,
+    /// Print the running app's state as JSON.
+    Status,
+    /// Check whether the running app answers on its control channel.
+    Ping,
+    /// Control commands that clash with a launch command name.
+    #[command(subcommand)]
+    Ctl(CtlCommand),
     /// Download the model graphs and report what is present. Run this once after
     /// installing; `transcribe` also does it on demand.
     Models,
+}
+
+#[derive(Subcommand)]
+enum CtlCommand {
+    /// Ask the running app to show the overlay.
+    Overlay,
+    /// Ask the running app to open its settings window.
+    Settings,
+    /// Ask the running app to show itself.
+    Show,
+}
+
+fn control(command: cohere_transcriber_rs::ipc::Command) -> Result<()> {
+    let response = cohere_transcriber_rs::ipc::send(command)?;
+    println!("{response}");
+    Ok(())
+}
+
+/// A second double-click must do something visible instead of starting a rival
+/// copy that would fight for the microphone and the control port.
+#[cfg(feature = "gui")]
+fn hand_over_to_running_copy() -> Result<()> {
+    if cohere_transcriber_rs::ipc::is_running() {
+        let _ = cohere_transcriber_rs::ipc::send(cohere_transcriber_rs::ipc::Command::Show);
+        println!("Cohere Transcriber is already running. Asked the existing copy to show itself.");
+        return Ok(());
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -62,6 +105,7 @@ fn main() -> Result<()> {
         None => {
             #[cfg(feature = "gui")]
             {
+                hand_over_to_running_copy()?;
                 return gui::run_overlay().map_err(|error| anyhow::anyhow!("{error}"));
             }
             #[cfg(not(feature = "gui"))]
@@ -75,6 +119,7 @@ fn main() -> Result<()> {
         Some(Command::Overlay) => {
             #[cfg(feature = "gui")]
             {
+                hand_over_to_running_copy()?;
                 return gui::run_overlay().map_err(|error| anyhow::anyhow!("{error}"));
             }
             #[cfg(not(feature = "gui"))]
@@ -170,6 +215,20 @@ fn main() -> Result<()> {
             {
                 anyhow::bail!("this build cannot type. Rebuild with --features inject.");
             }
+        }
+        Some(Command::Toggle) => control(cohere_transcriber_rs::ipc::Command::Toggle)?,
+        Some(Command::Start) => control(cohere_transcriber_rs::ipc::Command::Start)?,
+        Some(Command::Stop) => control(cohere_transcriber_rs::ipc::Command::Stop)?,
+        Some(Command::Cancel) => control(cohere_transcriber_rs::ipc::Command::Cancel)?,
+        Some(Command::Status) => control(cohere_transcriber_rs::ipc::Command::Status)?,
+        Some(Command::Ping) => control(cohere_transcriber_rs::ipc::Command::Ping)?,
+        Some(Command::Ctl(action)) => {
+            let command = match action {
+                CtlCommand::Overlay => cohere_transcriber_rs::ipc::Command::Overlay,
+                CtlCommand::Settings => cohere_transcriber_rs::ipc::Command::Settings,
+                CtlCommand::Show => cohere_transcriber_rs::ipc::Command::Show,
+            };
+            control(command)?;
         }
         Some(Command::Models) => {
             let dir = cohere_transcriber_rs::models::model_dir();
