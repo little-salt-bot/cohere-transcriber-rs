@@ -40,6 +40,19 @@ a missing graph then fails with an explanation instead of a 630 MB download.
 `TRANSCRIBER_VOCAB` overrides the embedded token table, which is only needed if the
 graphs come from a different model.
 
+Where the download comes from is data, not code. The URL and checksums live in
+`assets/model-manifest.json`, which is compiled in as the default:
+
+| Variable | Effect |
+| --- | --- |
+| `TRANSCRIBER_MODEL_URL` | Replaces only `base_url`. Use it when a release moves or you add a mirror. File names and checksums stay pinned. |
+| `TRANSCRIBER_MODEL_MANIFEST` | Replaces the whole manifest with a JSON file. Use it for a different model, which also needs `TRANSCRIBER_VOCAB`. |
+
+A manifest is validated before use: `https`/`http` base URL, plain file names (no
+`..` or separators), unique names, and a 64-character hex SHA-256 plus exact byte size
+per graph. A manifest that lists `features.onnx` is rejected, because that graph is
+embedded.
+
 ## What works today
 
 | Piece | State |

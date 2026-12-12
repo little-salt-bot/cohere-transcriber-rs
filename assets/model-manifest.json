@@ -1,0 +1,15 @@
+{
+  "base_url": "https://github.com/little-salt-bot/dictation-handset-models/releases/download/model-v1",
+  "graphs": [
+    {
+      "name": "encoder_int8.onnx",
+      "sha256": "ed41b265b62f6c0e8c66c9c834cf700bd6c723fa769c769156172486ba1e3222",
+      "size": 495845226
+    },
+    {
+      "name": "decoder_cached_int8.onnx",
+      "sha256": "14f588d29a5876432071e278cc0bc5d0511898f0aa4b5bb6cf2629587a2708a8",
+      "size": 135088603
+    }
+  ]
+}

@@ -2,3 +2,6 @@
 **/*.rs.bk
 *.onnx
 *.onnx.data
+# The front end is compiled into the binary via include_bytes!, so it must be tracked.
+# The glob above would otherwise drop it and only the local build would notice.
+!assets/features_inline.onnx

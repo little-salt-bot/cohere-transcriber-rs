@@ -10,12 +10,15 @@
 //!
 //! - `features.onnx` is **embedded** in the binary (165 KB) and written out on first
 //!   use. It is self-contained, so there is no `.data` sidecar to ship.
-//! - `encoder_int8.onnx` and `decoder_cached_int8.onnx` (about 600 MB together) are
-//!   downloaded from a public release and checked against a pinned SHA-256.
+//! - The large graphs come from a manifest: embedded by default, so the pinned URL and
+//!   checksums ship with the binary, and replaceable so a moved release or a different
+//!   model needs no rebuild. See [`Manifest`].
 //! - `vocab.txt` is **embedded** and read from memory. Nothing to place on disk.
 
 use anyhow::{anyhow, bail, Context, Result};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,12 +28,20 @@ use std::time::Instant;
 pub const MODEL_DIR_ENV: &str = "TRANSCRIBER_MODEL_DIR";
 
 /// Set to any value to forbid network access. A missing graph then fails with an
-/// explanation instead of starting a 600 MB download.
+/// explanation instead of a multi-hundred-megabyte download.
 pub const NO_DOWNLOAD_ENV: &str = "TRANSCRIBER_NO_DOWNLOAD";
 
-/// Public release holding the two large graphs.
-pub const RELEASE_URL: &str =
-    "https://github.com/little-salt-bot/dictation-handset-models/releases/download/model-v1";
+/// Path to a JSON manifest replacing the embedded one. Use this to point at a
+/// different model, not just a different mirror.
+pub const MANIFEST_ENV: &str = "TRANSCRIBER_MODEL_MANIFEST";
+
+/// Overrides only `base_url` in the manifest. The cheap knob for a moved release or a
+/// mirror, when the file names and checksums are unchanged.
+pub const URL_ENV: &str = "TRANSCRIBER_MODEL_URL";
+
+/// The default manifest, compiled in so the binary pins a URL and checksums without
+/// any file beside it. Still overridable at runtime -- see [`manifest`].
+const DEFAULT_MANIFEST: &str = include_str!("../assets/model-manifest.json");
 
 /// The front end, embedded. Self-contained: no external-data sidecar.
 const FEATURES_ONNX: &[u8] = include_bytes!("../assets/features_inline.onnx");
@@ -40,27 +51,99 @@ pub const VOCAB: &str = include_str!("../assets/vocab.txt");
 
 pub const FEATURES_GRAPH: &str = "features.onnx";
 
-/// A graph that is large enough to be worth a pinned checksum.
-pub struct Remote {
-    pub name: &'static str,
-    pub sha256: &'static str,
+/// One downloadable graph.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Graph {
+    /// Plain file name inside the model directory. Rejected if it contains a separator.
+    pub name: String,
+    /// Lowercase hex SHA-256 of the complete file.
+    pub sha256: String,
+    /// Exact byte length, used as a cheap "is it already here" test.
     pub size: u64,
 }
 
-/// The two downloaded graphs. Checksums came from the release's own asset digests and
-/// were confirmed against the local export.
-pub const REMOTE_GRAPHS: &[Remote] = &[
-    Remote {
-        name: "encoder_int8.onnx",
-        sha256: "ed41b265b62f6c0e8c66c9c834cf700bd6c723fa769c769156172486ba1e3222",
-        size: 495_845_226,
-    },
-    Remote {
-        name: "decoder_cached_int8.onnx",
-        sha256: "14f588d29a5876432071e278cc0bc5d0511898f0aa4b5bb6cf2629587a2708a8",
-        size: 135_088_603,
-    },
-];
+/// What to download and from where.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Manifest {
+    /// Directory part of the URL. `/<name>` is appended per graph.
+    pub base_url: String,
+    pub graphs: Vec<Graph>,
+}
+
+/// The manifest in force: `TRANSCRIBER_MODEL_MANIFEST`, else the embedded default,
+/// with `TRANSCRIBER_MODEL_URL` applied on top if present.
+pub fn manifest() -> Result<Manifest> {
+    let mut manifest: Manifest = match std::env::var_os(MANIFEST_ENV) {
+        Some(value) => {
+            let path = PathBuf::from(value);
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {MANIFEST_ENV} at {}", path.display()))?;
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
+        }
+        None => serde_json::from_str(DEFAULT_MANIFEST)
+            .context("the embedded model manifest is malformed")?,
+    };
+
+    if let Some(url) = std::env::var_os(URL_ENV) {
+        manifest.base_url = url.to_string_lossy().into_owned();
+    }
+    manifest.base_url = manifest.base_url.trim_end_matches('/').to_string();
+
+    validate(&manifest)?;
+    Ok(manifest)
+}
+
+/// A manifest is untrusted input once it comes from a file, so check it before it can
+/// name a path or a URL. The name check is the security-relevant one: a name like
+/// `../../.bashrc` would otherwise be written outside the model directory.
+fn validate(manifest: &Manifest) -> Result<()> {
+    if manifest.base_url.is_empty() {
+        bail!("model manifest has an empty base_url");
+    }
+    if !manifest.base_url.starts_with("https://") && !manifest.base_url.starts_with("http://") {
+        bail!(
+            "model manifest base_url must be an http(s) URL, got {:?}",
+            manifest.base_url
+        );
+    }
+    if manifest.graphs.is_empty() {
+        bail!("model manifest lists no graphs");
+    }
+
+    let mut seen = HashSet::new();
+    for graph in &manifest.graphs {
+        if graph.name.is_empty()
+            || graph.name.contains('/')
+            || graph.name.contains('\\')
+            || graph.name == "."
+            || graph.name == ".."
+        {
+            bail!(
+                "model manifest graph name {:?} is not a plain file name",
+                graph.name
+            );
+        }
+        if graph.name == FEATURES_GRAPH {
+            bail!(
+                "{FEATURES_GRAPH} is embedded in the binary and must not be listed as a download"
+            );
+        }
+        if graph.size == 0 {
+            bail!("model manifest graph {} has size 0", graph.name);
+        }
+        if graph.sha256.len() != 64 || !graph.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            bail!(
+                "model manifest graph {} needs a 64-character hex sha256, got {:?}",
+                graph.name,
+                graph.sha256
+            );
+        }
+        if !seen.insert(graph.name.as_str()) {
+            bail!("model manifest lists {} twice", graph.name);
+        }
+    }
+    Ok(())
+}
 
 /// Config directory plus `models`, matching where `settings.json` already lives.
 pub fn model_dir() -> PathBuf {
@@ -90,9 +173,11 @@ pub fn ensure(dir: &Path, progress: bool) -> Result<()> {
             .with_context(|| format!("writing embedded front end to {}", features.display()))?;
     }
 
-    let missing: Vec<&Remote> = REMOTE_GRAPHS
+    let manifest = manifest()?;
+    let missing: Vec<&Graph> = manifest
+        .graphs
         .iter()
-        .filter(|g| !has_expected_size(&graph_path(dir, g.name), g.size))
+        .filter(|g| !has_expected_size(&graph_path(dir, &g.name), g.size))
         .collect();
 
     if missing.is_empty() {
@@ -102,14 +187,14 @@ pub fn ensure(dir: &Path, progress: bool) -> Result<()> {
     if std::env::var_os(NO_DOWNLOAD_ENV).is_some() {
         bail!(
             "{NO_DOWNLOAD_ENV} is set but {} is incomplete: missing {}.\n\
-             Unset it, or place the graphs in {} yourself.",
+             Unset it to download from {}, or place the graphs there yourself.",
             dir.display(),
             missing
                 .iter()
-                .map(|g| g.name)
+                .map(|g| g.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", "),
-            dir.display()
+            manifest.base_url
         );
     }
 
@@ -119,18 +204,28 @@ pub fn ensure(dir: &Path, progress: bool) -> Result<()> {
         dir.display()
     );
 
-    for (i, g) in missing.iter().enumerate() {
-        let dest = graph_path(dir, g.name);
-        fetch(g, &dest, i + 1, missing.len(), progress)?;
+    for (index, graph) in missing.iter().enumerate() {
+        let dest = graph_path(dir, &graph.name);
+        fetch(
+            &manifest.base_url,
+            graph,
+            &dest,
+            index + 1,
+            missing.len(),
+            progress,
+        )?;
+
         let actual = sha256_of(&dest)?;
-        if actual != g.sha256 {
+        if !actual.eq_ignore_ascii_case(&graph.sha256) {
             let _ = std::fs::remove_file(&dest);
             bail!(
                 "checksum mismatch for {}: expected {}, got {}\n\
-                 The partial file was removed. Retry, or fetch it by hand from {RELEASE_URL}",
-                g.name,
-                g.sha256,
-                actual
+                 The file was removed. Retry, or fetch it by hand from {}/{}",
+                graph.name,
+                graph.sha256,
+                actual,
+                manifest.base_url,
+                graph.name
             );
         }
     }
@@ -146,8 +241,15 @@ fn has_expected_size(path: &Path, size: u64) -> bool {
 
 /// Download one graph to `dest`, writing through a `.part` file so an interrupted run
 /// cannot leave a short file that looks complete.
-fn fetch(g: &Remote, dest: &Path, index: usize, total: usize, progress: bool) -> Result<()> {
-    let url = format!("{RELEASE_URL}/{}", g.name);
+fn fetch(
+    base_url: &str,
+    graph: &Graph,
+    dest: &Path,
+    index: usize,
+    total: usize,
+    progress: bool,
+) -> Result<()> {
+    let url = format!("{base_url}/{}", graph.name);
     let part = dest.with_extension("part");
 
     let resp = ureq::get(&url)
@@ -158,12 +260,12 @@ fn fetch(g: &Remote, dest: &Path, index: usize, total: usize, progress: bool) ->
         .header("content-length")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    if declared != 0 && declared != g.size {
+    if declared != 0 && declared != graph.size {
         bail!(
-            "{} is {} bytes at the release but {} bytes was expected",
-            g.name,
+            "{} is {} bytes at {url} but the manifest says {}",
+            graph.name,
             declared,
-            g.size
+            graph.size
         );
     }
 
@@ -189,18 +291,14 @@ fn fetch(g: &Remote, dest: &Path, index: usize, total: usize, progress: bool) ->
 
         if progress && last_draw.elapsed().as_millis() >= 120 {
             last_draw = Instant::now();
-            let pct = if g.size == 0 {
-                100.0
-            } else {
-                100.0 * done as f64 / g.size as f64
-            };
+            let pct = 100.0 * done as f64 / graph.size as f64;
             let rate = done as f64 / started.elapsed().as_secs_f64().max(0.001);
             eprint!(
                 "\r[{index}/{total}] {:<24} {:>5.1}%  {:>6.1}/{:>6.1} MB  {:>5.1} MB/s",
-                g.name,
+                graph.name,
                 pct,
                 done as f64 / 1e6,
-                g.size as f64 / 1e6,
+                graph.size as f64 / 1e6,
                 rate / 1e6
             );
             let _ = std::io::stderr().flush();
@@ -210,16 +308,24 @@ fn fetch(g: &Remote, dest: &Path, index: usize, total: usize, progress: bool) ->
     writer.flush().context("flushing download")?;
     drop(writer);
 
-    if done != g.size {
+    if done != graph.size {
         let _ = std::fs::remove_file(&part);
-        bail!("{} downloaded {} bytes, expected {}", g.name, done, g.size);
+        bail!(
+            "{} downloaded {} bytes, the manifest says {}",
+            graph.name,
+            done,
+            graph.size
+        );
     }
 
     std::fs::rename(&part, dest)
         .with_context(|| format!("moving {} into place", part.display()))?;
 
     if progress {
-        eprintln!("\r[{index}/{total}] {:<24} 100.0%  verified size", g.name);
+        eprintln!(
+            "\r[{index}/{total}] {:<24} 100.0%  verified size",
+            graph.name
+        );
     }
     Ok(())
 }
@@ -242,12 +348,14 @@ pub fn sha256_of(path: &Path) -> Result<String> {
 
 /// Report what is present and usable, for `transcriber models`.
 pub fn report(dir: &Path) -> Result<String> {
+    let manifest = manifest()?;
     let mut out = String::new();
     out.push_str(&format!("model directory: {}\n", dir.display()));
+    out.push_str(&format!("source:          {}\n", manifest.base_url));
 
     let features = graph_path(dir, FEATURES_GRAPH);
     out.push_str(&format!(
-        "  {:<24} {}\n",
+        "  {:<26} {}\n",
         FEATURES_GRAPH,
         if features.is_file() {
             "present"
@@ -256,17 +364,17 @@ pub fn report(dir: &Path) -> Result<String> {
         }
     ));
 
-    for g in REMOTE_GRAPHS {
-        let path = graph_path(dir, g.name);
+    for graph in &manifest.graphs {
+        let path = graph_path(dir, &graph.name);
         let state = match std::fs::metadata(&path) {
-            Ok(m) if m.len() == g.size => format!("present, {} MB", m.len() / 1_000_000),
-            Ok(m) => format!("wrong size: {} of {} bytes", m.len(), g.size),
-            Err(_) => format!("missing, {} MB to download", g.size / 1_000_000),
+            Ok(m) if m.len() == graph.size => format!("present, {} MB", m.len() / 1_000_000),
+            Ok(m) => format!("wrong size: {} of {} bytes", m.len(), graph.size),
+            Err(_) => format!("missing, {} MB to download", graph.size / 1_000_000),
         };
-        out.push_str(&format!("  {:<24} {}\n", g.name, state));
+        out.push_str(&format!("  {:<26} {}\n", graph.name, state));
     }
 
-    out.push_str(&format!("  {:<24} embedded in the binary\n", "vocab.txt"));
+    out.push_str(&format!("  {:<26} embedded in the binary\n", "vocab.txt"));
     Ok(out)
 }
 
@@ -280,11 +388,11 @@ pub fn require_present(dir: &Path) -> Result<()> {
             dir.display()
         ));
     }
-    for g in REMOTE_GRAPHS {
-        if !graph_path(dir, g.name).is_file() {
+    for graph in &manifest()?.graphs {
+        if !graph_path(dir, &graph.name).is_file() {
             bail!(
                 "missing {} in {}\nRun `transcriber models` to fetch what is missing.",
-                g.name,
+                graph.name,
                 dir.display()
             );
         }

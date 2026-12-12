@@ -59,11 +59,13 @@ generates the expected output for a case list; the Rust test asserts against it.
 - **IPC**: loopback TCP with the token file, same commands as `transcriber-ctl`
   (`status`, `start`, `stop`, `toggle`, `cancel`, `reload`).
 - **Model download**: done. `src/models.rs` embeds the 165 KB front-end graph and the
-  token table, then downloads `encoder_int8.onnx` and `decoder_cached_int8.onnx` from the
-  public `dictation-handset-models` `model-v1` release into the platform config
-  directory. Each download is written through a `.part` file and checked against a
-  pinned SHA-256, so a truncated transfer cannot masquerade as a complete graph.
-  `TRANSCRIBER_NO_DOWNLOAD=1` forbids network access.
+  token table, then downloads the large graphs named by `assets/model-manifest.json`
+  from a public release into the platform config directory. Each download is written
+  through a `.part` file and checked against a pinned SHA-256, so a truncated transfer
+  cannot masquerade as a complete graph. `TRANSCRIBER_NO_DOWNLOAD=1` forbids network
+  access; `TRANSCRIBER_MODEL_URL` swaps the base URL; `TRANSCRIBER_MODEL_MANIFEST` swaps
+  the whole manifest for a different model. The manifest is validated before use,
+  including rejecting file names that would escape the model directory.
 
 ## macOS: was blocked, now links
 
