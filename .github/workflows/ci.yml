@@ -56,6 +56,32 @@ jobs:
       - name: Build release
         run: cargo build --release
 
+      # A green build only proves the exe LINKS. Run it, so a missing or broken
+      # runtime dependency fails the job instead of the user's machine.
+      # --version proves the process starts; `show` exercises the Windows config
+      # path (%APPDATA%); `replace` runs the regex engine on stdin.
+      - name: Windows smoke run
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ./target/release/transcriber.exe --version
+          ./target/release/transcriber.exe show
+          echo "hello world" | ./target/release/transcriber.exe replace
+
+      # Report what the shipped exe actually imports, so the runtime requirements
+      # are measured from the artifact rather than assumed.
+      - name: Windows import audit
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $du = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue)
+          if (-not $du) {
+            $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+            $db = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+            $env:PATH = "$($db.DirectoryName);$env:PATH"
+          }
+          dumpbin /dependents target\release\transcriber.exe
+
       - name: Binary name
         id: bin
         shell: bash
@@ -80,6 +106,33 @@ jobs:
           name: build-${{ matrix.os }}
           path: ${{ steps.bin.outputs.asset }}
           if-no-files-found: error
+
+  # Probe, not a gate: can the Windows build drop the VC++ Redistributable
+  # requirement? ONNX Runtime's prebuilt objects are compiled /MD, so +crt-static
+  # may not remove the MSVCP140/VCRUNTIME140 imports. This job answers that with
+  # measured output instead of assumption, and cannot mask the shipping build.
+  crt-static-probe:
+    name: windows crt-static probe
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build with static CRT
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release
+
+      - name: Report imports
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $db = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          & $db.FullName /dependents target\release\transcriber.exe
 
   release:
     name: release
