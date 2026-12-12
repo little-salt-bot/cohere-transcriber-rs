@@ -87,8 +87,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            echo "path=target/release/transcriber.exe" >> "$GITHUB_OUTPUT"
-            echo "asset=transcriber-${{ runner.os }}-x86_64.exe" >> "$GITHUB_OUTPUT"
+            echo "asset=transcriber-Windows-x86_64.zip" >> "$GITHUB_OUTPUT"
           elif [ "$RUNNER_OS" = "macOS" ]; then
             echo "path=target/release/transcriber" >> "$GITHUB_OUTPUT"
             echo "asset=transcriber-macos-arm64" >> "$GITHUB_OUTPUT"
@@ -98,8 +97,40 @@ jobs:
           fi
 
       - name: Rename for release
+        if: runner.os != 'Windows'
         shell: bash
         run: cp "${{ steps.bin.outputs.path }}" "${{ steps.bin.outputs.asset }}"
+
+      # The exe imports the dynamic VC++ CRT. +crt-static cannot fix that: ONNX
+      # Runtime's prebuilt objects reference __imp_strtol/__imp_tolower and the
+      # static CRT has no such import thunks, so the link fails outright (measured
+      # in the crt-static-probe job). Ship the redistributable DLLs app-local
+      # instead, which is the supported app-local deployment path and needs no
+      # admin install on the target machine.
+      - name: Bundle Windows runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $out = "dist-windows"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "target\release\transcriber.exe" "$out\transcriber.exe"
+
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
+                   Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $crt) { throw "VC redistributable CRT folder not found under $vs" }
+          Write-Host "Using $($crt.FullName)"
+          Copy-Item "$($crt.FullName)\*.dll" $out
+
+          # Fail loudly if the measured import set is not covered, rather than
+          # shipping a zip that dies on a clean machine.
+          foreach ($n in @('msvcp140.dll','msvcp140_1.dll','vcruntime140.dll','vcruntime140_1.dll')) {
+            if (-not (Test-Path "$out\$n")) { throw "missing required runtime DLL: $n" }
+          }
+          Get-ChildItem $out | Select-Object Name, Length
+
+          & ".\$out\transcriber.exe" --version
+          Compress-Archive -Path "$out\*" -DestinationPath "transcriber-Windows-x86_64.zip" -Force
 
       - uses: actions/upload-artifact@v4
         with:
