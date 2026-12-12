@@ -58,6 +58,19 @@ generates the expected output for a case list; the Rust test asserts against it.
   `global-hotkey`.
 - **IPC**: loopback TCP with the token file, same commands as `transcriber-ctl`
   (`status`, `start`, `stop`, `toggle`, `cancel`, `reload`).
+- **Remote diagnostics (deferred 2026-12-12).** Goal: a key the user pastes in, plus
+  `transcriber upload-logs` that zips a diagnostic bundle and POSTs it to our endpoint;
+  a GUI button later, when the GUI exists. Two blockers were identified first: the crate
+  has **no file logging at all** (everything is `eprintln!` to stderr), and there is no
+  GUI to hang a button on. Security decisions already agreed:
+  - A dictation app's logs are private speech. Default bundle excludes transcript text,
+    audio, and file paths -- only version, OS/arch, settings with secrets stripped,
+    model state, and error lines. The user must be able to inspect the zip first.
+  - Ingest endpoint is **write-only**. A leaked key can upload, never read. Keys stored
+    as SHA-256 hashes server-side, never plaintext; per-key rate limit and max size.
+  - Open questions when this resumes: endpoint name (proposed `logs.nacly.net`) and
+    whether transcripts are ever included (proposed: never).
+
 - **Model download**: done. `src/models.rs` embeds the 165 KB front-end graph and the
   token table, then downloads the large graphs named by `assets/model-manifest.json`
   from a public release into the platform config directory. Each download is written
