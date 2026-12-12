@@ -28,7 +28,19 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ndarray = { version = "0.16", optional = true }
-ort = { version = "2.0.0-rc.15", optional = true, features = ["download-binaries", "ndarray"] }
+# default-features = false matters: ort's defaults enable `tls-native`, which
+# drags in native-tls -> openssl-sys at *build* time (it only downloads the
+# ONNX Runtime .a). OpenSSL cannot cross-compile against an old glibc with zig,
+# so we take `tls-rustls` instead: pure Rust, no C toolchain, and OpenSSL drops
+# out of the build graph completely.
+ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = [
+    "std",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+    "api-31",
+    "tls-rustls",
+] }
 cpal = { version = "0.15", optional = true }
 
 [profile.release]
