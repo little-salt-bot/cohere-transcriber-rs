@@ -210,3 +210,30 @@ Windows is now *executed* in CI, not just linked: `--version`, `show` (exercises
   implementation. Non-Latin triggers need a different guard.
 - The decoder loop is greedy with a 260-step cap, matching the Python path. No
   beam search, no timestamps — the Python app does not expose them either.
+
+## Verifying the GUI without a monitor
+
+The window is checkable on a headless box, and a compile check is not enough. This
+found four real defects (a dead tray menu item, an unreachable `rule.enabled`, a
+table that only used half the dialog, and a note claiming the IPC server was
+unbuilt) that `cargo build` passes happily.
+
+Start a virtual X server, launch the tab you want, grab one frame:
+
+    Xvfb :99 -screen 0 1400x900x24 +extension GLX +render -noreset
+    DISPLAY=:99 ./target/debug/transcriber settings --tab replacements
+    ffmpeg -f x11grab -video_size 1400x900 -i :99 -frames:v 1 -y /tmp/tab.png
+
+Run the first two in the background. Then read the PNG. `--tab` exists for this
+and for the tray's "Check Permissions..." item, which needs to open a specific tab
+anyway.
+
+Measure the image, do not only look at it. A vision read of small antialiased text
+is unreliable: it reported "Cohere Trar" for a cell that held "Cohere Transcribe".
+Counting the rightmost inked pixel per band is what proved the table had not
+stretched. `Grid` sizes columns to content and ignores `desired_width`; use
+`add_sized` rows when a column must fill.
+
+No window manager runs, so the window maps at the top-left and the whole screen is
+safe to grab. The overlay is a second process and sits at the bottom; ignore it, or
+crop to `0,0,900,645` for the settings window alone.
