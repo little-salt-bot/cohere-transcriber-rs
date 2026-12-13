@@ -75,9 +75,10 @@ embedded.
 | macOS binary | done, on every push and tag |
 | Microphone capture, 16 kHz mono, device pick by name with fallback to default | done, `cpal` behind the `audio` feature. Device stays on its own thread because `cpal::Stream` is not `Send` |
 | Dictation session state machine: toggle records, toggle transcribes, cancel discards | done, `session.rs`. Runs the replacement rules on the transcript and reports levels for the meter |
-| Settings GUI, five tabs, same fields as `settings_dialog.py` | done, eframe/egui behind the `gui` feature. Actions that need an unbuilt subsystem render disabled with a note instead of doing nothing |
+| Settings GUI, five tabs matching `settings_dialog.py` plus a Files tab | done, eframe/egui behind the `gui` feature. Actions that need an unbuilt subsystem render disabled with a note instead of doing nothing |
 | Floating overlay: states, 16-bar meter, transcript, override and AI badges, drag to move, position remembered | done, second process, transparent and always-on-top |
-| Tray icon and menu | owed |
+| Tray icon and menu: show, settings, permissions, quit | done, behind the `tray` feature, which is what the releases ship |
+| Whole-file transcription: WAV in, text file out, 30 s chunks cut on quiet points, progress and cancel | done, Files tab, `batch.rs` |
 | Text injection, keystrokes or clipboard paste, chosen by `auto` on length/unicode/newlines | done, `enigo` + `arboard` behind the `inject` feature. Clipboard is restored 250 ms after the paste |
 | Global hotkeys, rebound from the settings dialog | done, `global-hotkey`, in-process like the Python app |
 | Control channel: loopback HTTP, bearer token in a 0600 file, `toggle`/`start`/`stop`/`cancel`/`status`/`ping` | done, hand-rolled server, no HTTP dependency. Round-trip is unit-tested |
@@ -163,6 +164,29 @@ Check a rule set without touching a microphone:
 ```bash
 echo "open cohere transcribe new line done" | ./target/release/transcriber replace
 ```
+
+## Whole-file transcription
+
+Settings → **Files** takes a recording and writes the transcript to the file you pick.
+It runs in the app, not the console, so it works on Windows where the released exe has
+no terminal.
+
+- **Input is WAV**, any sample rate or channel count. MP3, M4A and the rest need a
+  decoder this crate does not carry; convert first:
+  `ffmpeg -i talk.mp3 talk.wav`
+- **Long recordings are chunked.** The model reads about 30 s at a time, so the file
+  is cut into 30 s pieces. Each cut lands on the quietest 100 ms within 2 s of the
+  boundary, which stops a word being sliced in half at a fixed grid line. The pieces
+  are joined with a space, so the text reads as one transcript.
+- **Progress is per chunk**, `Chunk 4 of 29 · 13%`, and Cancel stops after the chunk in
+  flight. A cancelled run writes nothing.
+- **The model loads once** for the whole file, not per chunk.
+- **The output is written atomically**: it lands as `<name>.part` and is renamed when
+  the last chunk is done, so an interrupted run cannot leave a short file that looks
+  finished.
+
+Measured on this box (8 cores, int8 graphs): 95 s of speech became 4 chunks and 1,336
+characters in about 40 s, and a 14.5-minute recording is 29 chunks.
 
 ## Troubleshooting
 

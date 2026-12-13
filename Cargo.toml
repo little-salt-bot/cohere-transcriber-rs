@@ -1,6 +1,6 @@
 [package]
 name = "cohere-transcriber-rs"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 description = "Cohere Transcribe desktop dictation in Rust: push-to-talk, on-device inference, text replacement, cross-platform binaries"
@@ -25,7 +25,9 @@ audio = ["dep:cpal"]
 # and is what a settings window actually needs.
 # `gui` pulls `audio` too: the overlay's start button records, and `inject` so a
 # finished transcript lands in the focused window.
-gui = ["dep:eframe", "dep:egui", "audio", "inject", "dep:global-hotkey"]
+# The window is useless without inference: every tab either configures the engine
+# or drives it, and the Files tab transcribes through it.
+gui = ["dep:eframe", "dep:egui", "audio", "inject", "dep:global-hotkey", "onnx", "dep:rfd"]
 # Typing into the focused window. `enigo` needs libxdo on X11 and talks to
 # Wayland through libei; `arboard` only carries text here.
 inject = ["dep:enigo", "dep:arboard"]
@@ -42,6 +44,9 @@ gtk = { version = "0.19", optional = true }
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+# Native open/save dialogs for the Files tab. GTK3 is already a Linux build
+# dependency of the tray; the Windows and macOS backends need nothing extra.
+rfd = { version = "0.18", default-features = false, features = ["gtk3"], optional = true }
 dirs = "6"
 hound = "3"
 regex = "1"

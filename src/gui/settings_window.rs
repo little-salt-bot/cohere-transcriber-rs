@@ -1,8 +1,9 @@
 //! Settings window, ported from `src/transcriber/ui/settings_dialog.py`.
 //!
-//! Five tabs, same order and same labels as the PySide6 dialog: Audio & Model,
-//! Text Replacements, AI Cleanup, Shortcuts, Permissions. Every field writes
-//! through `Settings`, so this window and the CLI never disagree.
+//! Six tabs. Five keep the order and labels of the PySide6 dialog: Audio & Model,
+//! Text Replacements, AI Cleanup, Shortcuts, Permissions. The sixth, Files, has no
+//! Python counterpart: it transcribes a whole recording to a text file. Every field
+//! writes through `Settings`, so this window and the CLI never disagree.
 //!
 //! Parity is honest about what does not exist yet. Microphone capture, global
 //! hotkeys, the AI cleanup pass, and the permission probes are all built now, so
@@ -12,12 +13,15 @@
 //! rather than as buttons that quietly do nothing.
 
 use cohere_transcriber_rs::audio::{list_microphones, MicrophoneDevice};
+use cohere_transcriber_rs::batch;
 use cohere_transcriber_rs::config::{
     ReplacementRule, Settings, SUPPORTED_LANGUAGES, TRANSCRIPT_CLEAN, TRANSCRIPT_VERBATIM,
 };
 use cohere_transcriber_rs::replace::Replacer;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -26,15 +30,31 @@ pub enum Tab {
     AiCleanup,
     Shortcuts,
     Permissions,
+    Files,
+}
+
+/// Progress from the whole-file transcription worker.
+enum FileEvent {
+    Progress {
+        done: usize,
+        total: usize,
+    },
+    Done {
+        path: PathBuf,
+        summary: batch::Summary,
+    },
+    Failed(String),
+    Cancelled,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [
+    const ALL: [Tab; 6] = [
         Tab::AudioModel,
         Tab::Replacements,
         Tab::AiCleanup,
         Tab::Shortcuts,
         Tab::Permissions,
+        Tab::Files,
     ];
 
     fn label(self) -> &'static str {
@@ -44,6 +64,7 @@ impl Tab {
             Tab::AiCleanup => "AI Cleanup",
             Tab::Shortcuts => "Shortcuts",
             Tab::Permissions => "Permissions",
+            Tab::Files => "Files",
         }
     }
 }
@@ -57,12 +78,13 @@ pub fn parse_tab_arg(raw: &str) -> Option<Tab> {
         "ai" | "ai cleanup" | "cleanup" => Tab::AiCleanup,
         "shortcuts" | "hotkeys" => Tab::Shortcuts,
         "permissions" | "perms" => Tab::Permissions,
+        "files" | "file" | "transcribe" => Tab::Files,
         _ => return None,
     })
 }
 
 /// The tab names `--tab` accepts, for the help text and error message.
-pub const TAB_NAMES: &str = "audio, replacements, ai, shortcuts, permissions";
+pub const TAB_NAMES: &str = "audio, replacements, ai, shortcuts, permissions, files";
 
 pub struct SettingsApp {
     tab: Tab,
@@ -90,6 +112,13 @@ pub struct SettingsApp {
     /// Missing-model notice. The settings process never downloads: the overlay owns
     /// the one fetch, so two processes cannot write the same `.part` file.
     models_notice: Option<String>,
+    /// Files tab: the two paths the user picked, and the job reading them.
+    file_input: String,
+    file_output: String,
+    file_job: Option<Receiver<FileEvent>>,
+    /// Set while a job runs, so Cancel reaches the worker between chunks.
+    file_cancel: Option<Arc<AtomicBool>>,
+    file_status: String,
 }
 
 impl SettingsApp {
@@ -119,6 +148,11 @@ impl SettingsApp {
             perm_report: None,
             perm_rx: None,
             models_notice: super::download::missing_notice(),
+            file_input: String::new(),
+            file_output: String::new(),
+            file_job: None,
+            file_cancel: None,
+            file_status: String::new(),
         }
     }
 
@@ -156,6 +190,221 @@ impl SettingsApp {
             .collect();
         self.status = "Reverted to the file on disk.".to_string();
     }
+
+    // ---- Tab 6: Files --------------------------------------------------------
+
+    fn tab_files(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        muted(
+            ui,
+            "Transcribe a recording to a text file. A long recording is read in 30 s \
+             chunks and cut on the quietest point near each boundary, so progress is \
+             visible and no word gets sliced in half at a fixed grid line.",
+        );
+        ui.add_space(8.0);
+
+        let running = self.file_job.is_some();
+        // Sized explicitly, not with `desired_width`: inside a grid a text edit
+        // collapses to the width of its own text and the fields end up 36 px wide.
+        let edit_width = (ui.available_width() - 300.0).clamp(220.0, 560.0);
+
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Audio File").strong());
+            ui.add_space(4.0);
+
+            ui.add_enabled_ui(!running, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Input (WAV):");
+                    ui.add_sized(
+                        [edit_width, 22.0],
+                        egui::TextEdit::singleline(&mut self.file_input).hint_text("recording.wav"),
+                    );
+                    if ui.button("Browse…").clicked() {
+                        self.pick_audio_file();
+                    }
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.label("Save as:");
+                    ui.add_sized(
+                        [edit_width, 22.0],
+                        egui::TextEdit::singleline(&mut self.file_output)
+                            .hint_text("transcript.txt"),
+                    );
+                    if ui.button("Save as…").clicked() {
+                        self.pick_output_file();
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if running {
+                    if ui.button("Cancel").clicked() {
+                        if let Some(flag) = &self.file_cancel {
+                            flag.store(true, Ordering::Relaxed);
+                        }
+                        self.file_status = "Cancelling after this chunk…".to_string();
+                    }
+                } else if ui.button("Transcribe File").clicked() {
+                    self.start_file_job();
+                }
+                if !self.file_status.is_empty() {
+                    ui.label(egui::RichText::new(&self.file_status));
+                }
+            });
+
+            ui.add_space(4.0);
+            muted(
+                ui,
+                "WAV only. Convert other formats first: ffmpeg -i talk.mp3 talk.wav",
+            );
+        });
+    }
+
+    /// Open the native picker on the WAV filter.
+    fn pick_audio_file(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("WAV audio", &["wav", "WAV"]);
+        if let Some(dir) = existing_parent(&self.file_input) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.file_input = path.display().to_string();
+            // Offer a transcript path next to the recording unless one is set.
+            if self.file_output.trim().is_empty() {
+                self.file_output = path.with_extension("txt").display().to_string();
+            }
+        }
+    }
+
+    fn pick_output_file(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("Text", &["txt"]);
+        if let Some(dir) = existing_parent(&self.file_output) {
+            dialog = dialog.set_directory(dir);
+        } else if let Some(path) = PathBuf::from(self.file_input.trim())
+            .parent()
+            .filter(|dir| dir.is_dir())
+        {
+            dialog = dialog.set_directory(path);
+        }
+        let suggested = PathBuf::from(self.file_input.trim())
+            .file_stem()
+            .map(|stem| format!("{}.txt", stem.to_string_lossy()))
+            .unwrap_or_else(|| "transcript.txt".to_string());
+        if let Some(path) = dialog.set_file_name(suggested).save_file() {
+            self.file_output = path.display().to_string();
+        }
+    }
+
+    fn start_file_job(&mut self) {
+        let input = PathBuf::from(self.file_input.trim());
+        let output = PathBuf::from(self.file_output.trim());
+
+        if self.file_input.trim().is_empty() {
+            self.file_status = "Choose an audio file first.".to_string();
+            return;
+        }
+        if !input.is_file() {
+            self.file_status = format!("No such file: {}", input.display());
+            return;
+        }
+        if output.as_os_str().is_empty() {
+            self.file_status = "Choose where to save the transcript.".to_string();
+            return;
+        }
+        if output == input {
+            self.file_status = "The transcript would overwrite the audio file.".to_string();
+            return;
+        }
+
+        let (sender, events) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.file_cancel = Some(cancel.clone());
+        self.file_job = Some(events);
+        self.file_status = "Loading the model…".to_string();
+
+        let settings = self.settings.clone();
+        let progress = sender.clone();
+        let stopped = cancel.clone();
+        let spawned = std::thread::Builder::new()
+            .name("file-transcribe".to_string())
+            .spawn(move || {
+                let outcome =
+                    batch::transcribe_to(&input, &output, &settings, &stopped, |done, total| {
+                        let _ = progress.send(FileEvent::Progress { done, total });
+                    });
+                let event = match outcome {
+                    Ok(summary) => FileEvent::Done {
+                        path: output,
+                        summary,
+                    },
+                    // A cancel is an ordinary stop, not a failure: say so and leave
+                    // the destination untouched.
+                    Err(_) if stopped.load(Ordering::Relaxed) => FileEvent::Cancelled,
+                    Err(error) => FileEvent::Failed(format!("{error:#}")),
+                };
+                let _ = sender.send(event);
+            });
+
+        if spawned.is_err() {
+            self.file_job = None;
+            self.file_cancel = None;
+            self.file_status = "Could not start the worker thread.".to_string();
+        }
+    }
+
+    fn poll_file_job(&mut self) {
+        let event = match self.file_job.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(event)) => event,
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => return,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.file_job = None;
+                self.file_cancel = None;
+                self.file_status = "The worker stopped without a result.".to_string();
+                return;
+            }
+        };
+
+        match event {
+            FileEvent::Progress { done, total } => {
+                let percent = done.saturating_mul(100).checked_div(total).unwrap_or(0);
+                self.file_status = format!("Chunk {done} of {total} · {percent}%");
+            }
+            FileEvent::Done { path, summary } => {
+                self.file_status = format!(
+                    "Saved {} characters from {} chunks to {}",
+                    summary.characters,
+                    summary.chunks,
+                    path.display()
+                );
+                self.file_job = None;
+                self.file_cancel = None;
+            }
+            FileEvent::Failed(message) => {
+                self.file_status = format!("Failed: {message}");
+                self.file_job = None;
+                self.file_cancel = None;
+            }
+            FileEvent::Cancelled => {
+                self.file_status = "Cancelled. No file was written.".to_string();
+                self.file_job = None;
+                self.file_cancel = None;
+            }
+        }
+    }
+}
+
+/// The directory part of a path, when it exists. Used to open a picker where the
+/// typed path already points.
+fn existing_parent(path: &str) -> Option<PathBuf> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    PathBuf::from(path)
+        .parent()
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.to_path_buf())
 }
 
 impl eframe::App for SettingsApp {
@@ -171,6 +420,12 @@ impl eframe::App for SettingsApp {
         if self.perm_rx.is_some() {
             self.poll_permission_check();
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+
+        // And for a whole-file job, which reports once per 30 s chunk.
+        self.poll_file_job();
+        if self.file_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
@@ -212,6 +467,7 @@ impl eframe::App for SettingsApp {
                 Tab::AiCleanup => self.tab_ai_cleanup(ui),
                 Tab::Shortcuts => self.tab_shortcuts(ui),
                 Tab::Permissions => self.tab_permissions(ui),
+                Tab::Files => self.tab_files(ui),
             });
         });
     }

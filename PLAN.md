@@ -14,6 +14,7 @@ the difference is listed here with the reason.
 | M2 | Microphone capture and the push-to-talk session state machine | a press records, a second press transcribes | **done**; the model is reloaded per transcription, so the first one after launch is slow |
 | M3 | Text injection into the focused window | text lands in a terminal on all three OSes | **done**; `transcriber type "..."` checks it without the GUI |
 | M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | **done** |
+| M4.5 | Whole-file transcription: WAV in, text file out | a 14.5-minute recording becomes one transcript, chunked | **done**; sixth tab, `batch.rs`. WAV only: no MP3 decoder |
 | M5 | Global hotkeys, IPC control, single instance | `transcriber toggle` drives the running GUI | **done** |
 | M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | **done**; the Test button is the only end-to-end check so far |
 | M6.5 | Permission reporting and OS settings links | `transcriber permissions` reports the real state and exits non-zero when not ready | **done**; macOS Accessibility path is unverified on this Linux box |
@@ -52,7 +53,8 @@ generates the expected output for a case list; the Rust test asserts against it.
 - **Injection** (`enigo` for keystrokes, clipboard paste fallback): `injection_method`
   chooses, and `append_trailing_space` is applied here, not before.
 - **GUI** (`eframe`/`egui`): overlay window (always-on-top, transparent, draggable,
-  opacity), tray menu, and the settings dialog with the same five tabs.
+  opacity), tray menu, and the settings dialog with the same five tabs plus a
+  Files tab that has no Python counterpart (whole-file transcription).
   **Settings dialog and overlay are done.** They run as two processes, not two
   viewports, because the settings file is already the contract between processes;
   that keeps the overlay alive when the dialog closes.

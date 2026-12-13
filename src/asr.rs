@@ -71,15 +71,41 @@ pub fn transcribe_samples(audio: &[f32], settings: &Settings) -> Result<String> 
     if audio.is_empty() {
         bail!("no samples to transcribe");
     }
+    Transcriber::new(settings)?.transcribe(audio)
+}
 
-    let prompt_ids = prompt::build(&settings.transcript_mode, &settings.language);
-    let vocab = Vocab::from_path(&vocab_path()?).context("loading the vocab")?;
+/// A loaded model, kept between calls.
+///
+/// Loading fetches missing graphs and opens three ONNX sessions. A whole-file job
+/// reads dozens of chunks, so it loads once and reuses this instead of paying that
+/// cost per chunk.
+pub struct Transcriber {
+    engine: Engine,
+    vocab: Vocab,
+    prompt_ids: Vec<i32>,
+}
 
-    let mut engine = Engine::load()?;
-    let (tokens, timings) = engine.run(audio, &prompt_ids)?;
-    timings.report(audio);
+impl Transcriber {
+    pub fn new(settings: &Settings) -> Result<Self> {
+        let prompt_ids = prompt::build(&settings.transcript_mode, &settings.language);
+        let vocab = Vocab::from_path(&vocab_path()?).context("loading the vocab")?;
+        let engine = Engine::load()?;
+        Ok(Self {
+            engine,
+            vocab,
+            prompt_ids,
+        })
+    }
 
-    Ok(vocab.decode(&tokens))
+    /// Raw model text for these samples. No substitutions, no placeholder.
+    pub fn transcribe(&mut self, audio: &[f32]) -> Result<String> {
+        if audio.is_empty() {
+            bail!("no samples to transcribe");
+        }
+        let (tokens, timings) = self.engine.run(audio, &self.prompt_ids)?;
+        timings.report(audio);
+        Ok(self.vocab.decode(&tokens))
+    }
 }
 
 /// The three sessions, loaded once per call.

@@ -7,6 +7,7 @@
 //!
 //! See PLAN.md for what is ported and what is still owed.
 
+pub mod batch;
 pub mod config;
 pub mod models;
 pub mod postprocess;
