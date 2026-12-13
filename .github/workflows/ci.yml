@@ -61,6 +61,13 @@ jobs:
       - name: Build release
         run: cargo build --release --features tray
 
+      # The shipped Windows exe is windowed (no console), so anything it prints goes
+      # nowhere. The debug build keeps the console, so the checks that read output run
+      # against that one; the release exe's subsystem is asserted by dumpbin below.
+      - name: Debug build for the smoke run
+        if: runner.os == 'Windows'
+        run: cargo build --features tray
+
       # A green build only proves the binary LINKS. Run it on every platform, so a
       # missing runtime dependency fails the job instead of a user's machine.
       # `--version` proves the process starts; `show` exercises the platform config
@@ -69,7 +76,7 @@ jobs:
         shell: bash
         run: |
           bin=target/release/transcriber
-          [ "$RUNNER_OS" = "Windows" ] && bin=target/release/transcriber.exe
+          if [ "$RUNNER_OS" = "Windows" ]; then bin=target/debug/transcriber.exe; fi
           ./$bin --version
           ./$bin show
           echo "hello world" | ./$bin replace
@@ -111,6 +118,12 @@ jobs:
             $env:PATH = "$($db.DirectoryName);$env:PATH"
           }
           dumpbin /dependents target\release\transcriber.exe
+
+          # Double-clicking must not open a console. A console-subsystem image would
+          # hand the user a terminal window that also kills the app when closed.
+          $sub = dumpbin /headers target\release\transcriber.exe | Select-String "subsystem"
+          $sub
+          if (-not ($sub -match "Windows GUI")) { throw "release exe still uses the console subsystem" }
 
       - name: Binary name
         id: bin

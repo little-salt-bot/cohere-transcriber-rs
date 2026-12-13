@@ -1,3 +1,8 @@
+// A released Windows build is a windowed app: double-clicking must not open a
+// console. Debug builds keep it, so `transcriber --version` and the CI smoke run
+// still have somewhere to write.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use cohere_transcriber_rs::{config::Settings, replace::Replacer};
@@ -6,6 +11,22 @@ use std::path::PathBuf;
 
 #[cfg(feature = "gui")]
 mod gui;
+
+#[cfg(test)]
+mod crash_tests {
+    use super::log_panics_to;
+
+    #[test]
+    fn a_panic_leaves_a_message_on_disk() {
+        let dir = std::env::temp_dir().join(format!("transcriber-crash-{}", std::process::id()));
+        let path = dir.join("crash.log");
+        log_panics_to(path.clone());
+        let _ = std::panic::catch_unwind(|| panic!("boom for the log test"));
+        let text = std::fs::read_to_string(&path).expect("log_panics_to should write");
+        assert!(text.contains("boom for the log test"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -114,7 +135,32 @@ fn hand_over_to_running_copy() -> Result<()> {
     Ok(())
 }
 
+/// A windowed build has no console, so a panic would otherwise be silent: the
+/// window never appears and nothing says why. Leave the message on disk instead.
+fn log_panics_to(path: PathBuf) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{info}");
+        }
+    }));
+}
+
+fn log_panics() {
+    log_panics_to(cohere_transcriber_rs::config::config_dir().join("crash.log"));
+}
+
 fn main() -> Result<()> {
+    log_panics();
     let cli = Cli::parse();
     match cli.command {
         None => {

@@ -15,7 +15,7 @@ what each part covers. The first launch downloads the model graphs and shows the
 progress in the overlay status line:
 
 ```bash
-cargo build --release
+cargo build --release --features tray                  # what the releases ship
 
 ./target/release/transcriber                           # floating overlay
 ./target/release/transcriber settings                  # settings window, 5 tabs
@@ -95,7 +95,12 @@ embedded.
   `PLAN.md`, "The Linux floor", for what would be needed to lower it.
 - macOS: 13.4 (Ventura) or newer. The prebuilt ONNX Runtime is compiled for that
   deployment target, and the CI sets `MACOSX_DEPLOYMENT_TARGET=13.4` to match.
-- Windows: 10 version 1903 or newer. The zip already contains the VC++ runtime
+- Windows: 10 version 1903 or newer. The released `transcriber.exe` is a **windowed**
+  program: double-clicking it opens the overlay and a tray icon, and no console. It
+  therefore has no terminal output, so the subcommands in the block above are Linux
+  and macOS tools. A panic is written to `%APPDATA%\cohere-transcriber\crash.log`,
+  since there is no console to print it.
+- Windows: the zip already contains the VC++ runtime
   (`msvcp140`, `msvcp140_1`, `vcruntime140`, `vcruntime140_1`), so no Redistributable
   install and no admin rights are needed. `DirectML.dll` comes from the OS, so bare
   Server SKUs without that component cannot load the model. See `PLAN.md`,
