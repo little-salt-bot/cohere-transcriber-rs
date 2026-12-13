@@ -10,9 +10,9 @@ This is a port of [`cohere-transcriber`](https://github.com/Na-Cly/cohere-transc
 which is Python and PySide6. The settings file, the replacement rules and the model
 are the same, so a config from the Python app loads here unchanged.
 
-**Status: the engine and the text layer work; the GUI is not built yet.** See
-[PLAN.md](PLAN.md) for exactly what is done and what is owed. The one thing you can
-run today is file transcription:
+**Status: the engine, the text layer and the GUI work.** See [PLAN.md](PLAN.md) for
+what each part covers. The first launch downloads the model graphs and shows the
+progress in the overlay status line:
 
 ```bash
 cargo build --release
@@ -28,17 +28,18 @@ cargo build --release
 TRANSCRIBER_TIMINGS=1 ./target/release/transcriber transcribe clip.wav   # stage times on stderr
 ```
 
-Nothing has to be configured. `transcriber models` downloads the two large graphs
-(about 630 MB) into the platform config directory and checks each against a pinned
-SHA-256:
+Nothing has to be configured. Opening either window starts the download of the two
+large graphs (about 630 MB) into the platform config directory and checks each against
+a pinned SHA-256. `transcriber models` does the same from a terminal:
 
 - Linux `~/.config/cohere-transcriber/models`
 - macOS `~/Library/Application Support/cohere-transcriber/models`
 - Windows `%APPDATA%\cohere-transcriber\models`
 
 The 165 KB front-end graph and the token table are **embedded in the binary**, so they
-need no download and no file beside the executable. `transcribe` runs the same fetch on
-demand, so the step above is optional.
+need no download and no file beside the executable. The download is shared: the overlay
+runs it once, and `transcribe` runs the same fetch on demand. Until it finishes, the
+overlay status line reads `Downloading 1/2 • 42%` and the Start button waits.
 
 `TRANSCRIBER_MODEL_DIR` overrides the directory when the graphs already exist somewhere,
 for example another model export. `TRANSCRIBER_NO_DOWNLOAD=1` forbids network access;
@@ -163,7 +164,7 @@ echo "open cohere transcribe new line done" | ./target/release/transcriber repla
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `failed to load ONNX Runtime` | no prebuilt runtime for this platform | build with `--features onnx` on a supported target, or set `ORT_DYLIB_PATH` |
-| `missing model graphs` | first run has no download yet | see PLAN.md; the download path is not written |
+| `Model download failed` in the overlay | network blocked or the checksum did not match | hover the status line for the reason; `transcriber models` retries |
 | `cargo build` fails on `alsa-sys` | missing ALSA headers (Linux) | `sudo apt install pkg-config libasound2-dev` |
 | `unrecognized subcommand` | old binary | `cargo install --path .` |
 

@@ -87,6 +87,9 @@ pub struct SettingsApp {
     perm_report: Option<cohere_transcriber_rs::permissions::PermissionReport>,
     /// In-flight probe or permission request.
     perm_rx: Option<Receiver<cohere_transcriber_rs::permissions::PermissionReport>>,
+    /// Missing-model notice. The settings process never downloads: the overlay owns
+    /// the one fetch, so two processes cannot write the same `.part` file.
+    models_notice: Option<String>,
 }
 
 impl SettingsApp {
@@ -115,6 +118,7 @@ impl SettingsApp {
             ai_test_sample: "so i think we should ship it on friday right".to_string(),
             perm_report: None,
             perm_rx: None,
+            models_notice: super::download::missing_notice(),
         }
     }
 
@@ -182,7 +186,13 @@ impl eframe::App for SettingsApp {
         egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&self.status).weak());
+                // A save message outranks the notice; the notice outranks silence.
+                let line = if self.status.is_empty() {
+                    self.models_notice.clone().unwrap_or_default()
+                } else {
+                    self.status.clone()
+                };
+                ui.label(egui::RichText::new(line).weak());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Save Settings").clicked() {
                         self.save();

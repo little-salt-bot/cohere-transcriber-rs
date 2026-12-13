@@ -158,12 +158,98 @@ pub fn graph_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(name)
 }
 
-/// Bring `dir` to a usable state: write the embedded front end, then fetch any
-/// missing graph. Idempotent, so it is safe to call on every start.
+/// One step of a model download, for a caller that draws its own progress.
 ///
-/// `progress` draws a single self-overwriting line per file on stderr. Callers pass
-/// `false` when stdout is being piped into another program.
+/// `index == 0` is the opening notice: `size` is then the total still to fetch and
+/// `name` is empty. Every later step describes one file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    pub index: usize,
+    pub total: usize,
+    pub name: String,
+    pub done: u64,
+    pub size: u64,
+    /// Bytes per second, measured on this file so far.
+    pub rate: f64,
+}
+
+impl Progress {
+    pub fn percent(&self) -> f64 {
+        if self.size == 0 {
+            0.0
+        } else {
+            100.0 * self.done as f64 / self.size as f64
+        }
+    }
+
+    /// Whole percent, rounded down so a nearly finished file does not read "100%"
+    /// while there are still bytes left.
+    fn whole_percent(&self) -> u64 {
+        self.percent().floor() as u64
+    }
+
+    /// Compact form: the overlay status line is 460 px wide and shares it with a
+    /// meter and four buttons, so the file name lives in the hover text instead.
+    pub fn short(&self) -> String {
+        if self.index == 0 {
+            return format!("Downloading {} MB", self.size / 1_000_000);
+        }
+        format!(
+            "Downloading {}/{} • {}%",
+            self.index,
+            self.total,
+            self.whole_percent()
+        )
+    }
+
+    /// One line, for a terminal or hover text.
+    pub fn line(&self) -> String {
+        if self.index == 0 {
+            return format!("Downloading {} MB of models", self.size / 1_000_000);
+        }
+        format!(
+            "[{}/{}] {} {}% ({:.0}/{:.0} MB, {:.1} MB/s)",
+            self.index,
+            self.total,
+            self.name,
+            self.whole_percent(),
+            self.done as f64 / 1e6,
+            self.size as f64 / 1e6,
+            self.rate / 1e6
+        )
+    }
+}
+
+/// Bring `dir` to a usable state, drawing a self-overwriting line per file on stderr.
+/// Idempotent, so it is safe to call on every start.
+///
+/// `progress` is `false` when stdout is being piped into another program. Use
+/// [`ensure_with`] to report somewhere other than stderr.
 pub fn ensure(dir: &Path, progress: bool) -> Result<()> {
+    ensure_with(dir, |step| {
+        if !progress {
+            return;
+        }
+        if step.index == 0 {
+            eprintln!(
+                "model files missing; downloading {} MB into {}",
+                step.size / 1_000_000,
+                dir.display()
+            );
+        } else if step.done >= step.size {
+            eprintln!("\r{}", step.line());
+        } else {
+            eprint!("\r{}", step.line());
+            let _ = std::io::stderr().flush();
+        }
+    })
+}
+
+/// [`ensure`], with every step handed to `on_progress` instead of drawn on stderr.
+///
+/// The callback fires only when something is missing, so a complete install reports
+/// nothing. It is called from the downloading thread, roughly every 120 ms.
+pub fn ensure_with(dir: &Path, mut on_progress: impl FnMut(Progress)) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("creating model directory {}", dir.display()))?;
 
@@ -198,11 +284,15 @@ pub fn ensure(dir: &Path, progress: bool) -> Result<()> {
         );
     }
 
-    eprintln!(
-        "model files missing; downloading {} MB into {}",
-        missing.iter().map(|g| g.size).sum::<u64>() / 1_000_000,
-        dir.display()
-    );
+    let total_bytes: u64 = missing.iter().map(|g| g.size).sum();
+    on_progress(Progress {
+        index: 0,
+        total: missing.len(),
+        name: String::new(),
+        done: 0,
+        size: total_bytes,
+        rate: 0.0,
+    });
 
     for (index, graph) in missing.iter().enumerate() {
         let dest = graph_path(dir, &graph.name);
@@ -212,7 +302,7 @@ pub fn ensure(dir: &Path, progress: bool) -> Result<()> {
             &dest,
             index + 1,
             missing.len(),
-            progress,
+            &mut on_progress,
         )?;
 
         let actual = sha256_of(&dest)?;
@@ -247,7 +337,7 @@ fn fetch(
     dest: &Path,
     index: usize,
     total: usize,
-    progress: bool,
+    on_progress: &mut impl FnMut(Progress),
 ) -> Result<()> {
     let url = format!("{base_url}/{}", graph.name);
     let part = dest.with_extension("part");
@@ -289,19 +379,17 @@ fn fetch(
             .with_context(|| format!("writing {}", part.display()))?;
         done += n as u64;
 
-        if progress && last_draw.elapsed().as_millis() >= 120 {
+        // The last step is emitted below, so skip a duplicate 100% tick.
+        if done < graph.size && last_draw.elapsed().as_millis() >= 120 {
             last_draw = Instant::now();
-            let pct = 100.0 * done as f64 / graph.size as f64;
-            let rate = done as f64 / started.elapsed().as_secs_f64().max(0.001);
-            eprint!(
-                "\r[{index}/{total}] {:<24} {:>5.1}%  {:>6.1}/{:>6.1} MB  {:>5.1} MB/s",
-                graph.name,
-                pct,
-                done as f64 / 1e6,
-                graph.size as f64 / 1e6,
-                rate / 1e6
-            );
-            let _ = std::io::stderr().flush();
+            on_progress(Progress {
+                index,
+                total,
+                name: graph.name.clone(),
+                done,
+                size: graph.size,
+                rate: done as f64 / started.elapsed().as_secs_f64().max(0.001),
+            });
         }
     }
 
@@ -321,12 +409,15 @@ fn fetch(
     std::fs::rename(&part, dest)
         .with_context(|| format!("moving {} into place", part.display()))?;
 
-    if progress {
-        eprintln!(
-            "\r[{index}/{total}] {:<24} 100.0%  verified size",
-            graph.name
-        );
-    }
+    // A last step at 100%, so a caller watching `done >= size` closes the file.
+    on_progress(Progress {
+        index,
+        total,
+        name: graph.name.clone(),
+        done: graph.size,
+        size: graph.size,
+        rate: done as f64 / started.elapsed().as_secs_f64().max(0.001),
+    });
     Ok(())
 }
 

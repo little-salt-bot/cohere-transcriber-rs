@@ -9,6 +9,7 @@
 //! keeps the overlay alive when the dialog closes and avoids sharing mutable
 //! state across egui viewports.
 
+pub mod download;
 pub mod hotkeys;
 pub mod overlay;
 pub mod settings_window;

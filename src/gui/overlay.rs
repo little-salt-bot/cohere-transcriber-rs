@@ -9,6 +9,8 @@
 use cohere_transcriber_rs::config::{settings_path, Settings};
 use cohere_transcriber_rs::ipc;
 use cohere_transcriber_rs::session::{DictationSession, SessionEvent, SessionState};
+
+use super::download::Watcher;
 #[cfg(feature = "tray")]
 use cohere_transcriber_rs::tray;
 use std::collections::VecDeque;
@@ -145,6 +147,9 @@ impl Waveform {
 pub struct Overlay {
     settings: Settings,
     session: DictationSession,
+    /// First launch has no graphs on disk, so the fetch starts with the window
+    /// instead of waiting for the first Stop.
+    download: Watcher,
     state: SessionState,
     detail: String,
     waveform: Waveform,
@@ -209,6 +214,7 @@ impl Overlay {
         Self {
             session: DictationSession::new(settings.clone()),
             settings,
+            download: Watcher::start(),
             state: SessionState::Idle,
             detail: "Ready".to_string(),
             waveform: Waveform::default(),
@@ -343,11 +349,29 @@ impl Overlay {
         self.state = self.session.state();
     }
 
+    /// Start or stop dictation, unless the graphs are still arriving. A second
+    /// `ensure` would race the download thread for the same `.part` file.
+    fn toggle_dictation(&mut self) {
+        if self.download.busy() {
+            self.detail = "Waiting for the model download".to_string();
+            return;
+        }
+        self.session.toggle();
+    }
+
+    fn start_dictation(&mut self) {
+        if self.download.busy() {
+            self.detail = "Waiting for the model download".to_string();
+            return;
+        }
+        self.session.start();
+    }
+
     /// Act on a pressed global shortcut.
     fn handle_hotkeys(&mut self) {
         for action in self.hotkeys.poll() {
             match action {
-                Action::Toggle => self.session.toggle(),
+                Action::Toggle => self.toggle_dictation(),
                 Action::Cancel => self.session.cancel(),
                 // Hiding is only meaningful when a tray exists to bring the window
                 // back. Without one this is a no-op rather than a trap.
@@ -360,8 +384,8 @@ impl Overlay {
     fn handle_ipc(&mut self) {
         while let Ok(request) = self.ipc_requests.try_recv() {
             match request.command {
-                ipc::Command::Toggle => self.session.toggle(),
-                ipc::Command::Start => self.session.start(),
+                ipc::Command::Toggle => self.toggle_dictation(),
+                ipc::Command::Start => self.start_dictation(),
                 ipc::Command::Stop => self.session.stop(),
                 ipc::Command::Cancel => self.session.cancel(),
                 ipc::Command::Settings => self.open_settings = Some("audio".to_string()),
@@ -408,7 +432,7 @@ impl Overlay {
         }
         for event in picked {
             match event {
-                tray::TrayEvent::Toggle => self.session.toggle(),
+                tray::TrayEvent::Toggle => self.toggle_dictation(),
                 tray::TrayEvent::ToggleOverlay => self.toggle_overlay_visibility(),
                 tray::TrayEvent::Settings => self.open_settings = Some("audio".to_string()),
                 tray::TrayEvent::Permissions => {
@@ -491,6 +515,13 @@ impl Overlay {
 
     /// Elapsed listening time as `m:ss`, like the Python 1 s tick.
     fn status_text(&self) -> String {
+        // A download is the reason nothing else can happen yet, so it owns the line.
+        if let Some(line) = &self.download.line {
+            return line.clone();
+        }
+        if self.download.error.is_some() && !self.state.is_listening() {
+            return "Model download failed".to_string();
+        }
         if self.state.is_listening() {
             let seconds = self
                 .listening_since
@@ -521,6 +552,11 @@ impl eframe::App for Overlay {
         // press to feel immediate, and it also keeps the listening clock moving.
         ctx.request_repaint_after(Duration::from_millis(100));
 
+        self.download.poll();
+        // The gate hint is only true while the fetch is running.
+        if !self.download.busy() && self.detail == "Waiting for the model download" {
+            self.detail = "Ready".to_string();
+        }
         self.handle_ipc();
         self.handle_hotkeys();
         self.handle_tray();
@@ -644,12 +680,21 @@ impl Overlay {
                     .size(13.0)
                     .color(accent(self.state)),
             );
-            ui.label(
+            let status = ui.label(
                 egui::RichText::new(self.status_text())
                     .size(12.0)
                     .strong()
                     .color(egui::Color32::from_rgb(0xE2, 0xE8, 0xF0)),
             );
+            // The line is too short for a URL or a checksum; keep the reason on hover.
+            if let Some(line) = self
+                .download
+                .detail
+                .clone()
+                .or_else(|| self.download.error.clone())
+            {
+                status.on_hover_text(line);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The hide button only exists when a tray icon can bring the window
                 // back, because hiding with no tray would strand it.
@@ -683,7 +728,7 @@ impl Overlay {
                     .on_hover_text("Start / stop dictation")
                     .clicked()
                 {
-                    self.session.toggle();
+                    self.toggle_dictation();
                 }
                 self.waveform.draw(ui, accent(self.state));
             });
@@ -770,6 +815,9 @@ mod tests {
 
     #[test]
     fn a_fresh_overlay_starts_idle() {
+        // `Overlay::new` starts the model fetch. This test is about the first frame,
+        // not the network, so switch the fetch off for it.
+        std::env::set_var(cohere_transcriber_rs::models::NO_DOWNLOAD_ENV, "1");
         let overlay = Overlay::new();
         assert_eq!(overlay.state, SessionState::Idle);
         assert_eq!(overlay.status_text(), "Ready");
