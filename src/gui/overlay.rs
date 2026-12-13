@@ -629,6 +629,10 @@ impl eframe::App for Overlay {
             .show(ctx, |ui| {
                 card.show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    // Register the drag area before the widgets inside it. egui gives
+                    // input to the widget registered last, so a drag handler added
+                    // afterwards would swallow every click on Start and the gear.
+                    self.drag(ui, ctx);
                     self.header(ui);
                     if !self.transcript.is_empty() {
                         ui.add_space(2.0);
@@ -667,7 +671,6 @@ impl eframe::App for Overlay {
                         );
                     }
                 });
-                self.drag(ui, ctx);
             });
     }
 }
