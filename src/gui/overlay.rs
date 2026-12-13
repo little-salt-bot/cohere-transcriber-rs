@@ -431,6 +431,8 @@ impl Overlay {
             picked.push(event);
         }
         for event in picked {
+            #[cfg(feature = "tray")]
+            tray::trace_app(&format!("overlay: acting on {event:?}"));
             match event {
                 tray::TrayEvent::Toggle => self.toggle_dictation(),
                 tray::TrayEvent::ToggleOverlay => self.toggle_overlay_visibility(),
@@ -552,6 +554,9 @@ impl eframe::App for Overlay {
         // look again even when nothing is being clicked. 100 ms is plenty for a key
         // press to feel immediate, and it also keeps the listening clock moving.
         ctx.request_repaint_after(Duration::from_millis(100));
+        // Let a tray click wake this frame, instead of waiting for the next tick.
+        #[cfg(feature = "tray")]
+        tray::wake_on_event(ctx.clone());
 
         self.download.poll();
         // The gate hint is only true while the fetch is running.

@@ -17,6 +17,60 @@
 use crate::session::SessionState;
 use std::sync::mpsc::{Receiver, Sender};
 
+/// Handle the UI thread registers so the tray can wake it.
+///
+/// A tray click is handled on the tray thread. If the window is idle, egui sleeps and
+/// never looks at its channel, so the click waits for the next repaint — which may
+/// never come. Waking the frame explicitly is what makes a click act at once.
+#[cfg(feature = "gui")]
+static WAKE: std::sync::Mutex<Option<egui::Context>> = std::sync::Mutex::new(None);
+
+/// Register the UI handle. Called once from the first frame; later calls are ignored.
+#[cfg(feature = "gui")]
+pub fn wake_on_event(ctx: egui::Context) {
+    if let Ok(mut slot) = WAKE.lock() {
+        if slot.is_none() {
+            *slot = Some(ctx);
+        }
+    }
+}
+
+#[cfg(feature = "gui")]
+fn wake_ui() {
+    if let Ok(slot) = WAKE.lock() {
+        if let Some(ctx) = slot.as_ref() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(not(feature = "gui"))]
+fn wake_ui() {}
+
+/// Append one line to `tray.log` beside the settings file.
+///
+/// A released Windows build has no console, so a tray click that goes nowhere leaves
+/// no trace. This records what the platform delivered and what the app did with it.
+fn trace(message: &str) {
+    let path = crate::config::config_dir().join("tray.log");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{message}");
+    }
+}
+
+/// Record what the app did with a tray event. The UI side of the same log.
+pub fn trace_app(message: &str) {
+    trace(message);
+}
+
 /// What the app asks the tray to show.
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
@@ -373,6 +427,15 @@ struct MenuHandles {
     quit: MenuItem,
 }
 
+/// Stable menu ids. Naming them makes a click map to one action with no guessing, and
+/// lets the log report the id the platform actually delivered.
+const STATUS_ID: &str = "status";
+const TOGGLE_ID: &str = "toggle";
+const OVERLAY_ID: &str = "overlay";
+const SETTINGS_ID: &str = "settings";
+const PERMISSIONS_ID: &str = "permissions";
+const QUIT_ID: &str = "quit";
+
 fn build_menu(handles: &MenuHandles) -> Submenu {
     let menu = Submenu::new("Cohere Transcriber", true);
     // The status row is a header, so it stays non-clickable.
@@ -421,13 +484,14 @@ fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: imp
     }
 
     let handles = MenuHandles {
-        status: MenuItem::new("Status: Idle", false, None),
-        toggle: MenuItem::new(toggle_label(false, ""), true, None),
-        overlay: MenuItem::new(overlay_label(true, ""), true, None),
-        settings: MenuItem::new("Settings && Text Overrides...", true, None),
-        permissions: MenuItem::new("Check Permissions...", true, None),
-        quit: MenuItem::new("Quit", true, None),
+        status: MenuItem::with_id(STATUS_ID, "Status: Idle", false, None),
+        toggle: MenuItem::with_id(TOGGLE_ID, toggle_label(false, ""), true, None),
+        overlay: MenuItem::with_id(OVERLAY_ID, overlay_label(true, ""), true, None),
+        settings: MenuItem::with_id(SETTINGS_ID, "Settings && Text Overrides...", true, None),
+        permissions: MenuItem::with_id(PERMISSIONS_ID, "Check Permissions...", true, None),
+        quit: MenuItem::with_id(QUIT_ID, "Quit", true, None),
     };
+    trace("tray: started, ids registered");
 
     let menu = build_menu(&handles);
     let icon = match Icon::from_rgba(render_icon(SessionState::Idle, true), SIZE, SIZE) {
@@ -491,22 +555,25 @@ fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: imp
 
         // Menu clicks.
         while let Ok(event) = menu_events.try_recv() {
-            let id = &event.id;
-            let picked = if id == handles.toggle.id() {
-                Some(TrayEvent::Toggle)
-            } else if id == handles.overlay.id() {
-                Some(TrayEvent::ToggleOverlay)
-            } else if id == handles.settings.id() {
-                Some(TrayEvent::Settings)
-            } else if id == handles.permissions.id() {
-                Some(TrayEvent::Permissions)
-            } else if id == handles.quit.id() {
-                Some(TrayEvent::Quit)
-            } else {
-                None
+            // `MenuId` wraps a string on Linux and a number on Windows; the log and the
+            // match both want text, so normalise once.
+            let id = event.id.0.to_string();
+            let picked = match id.as_str() {
+                TOGGLE_ID => Some(TrayEvent::Toggle),
+                OVERLAY_ID => Some(TrayEvent::ToggleOverlay),
+                SETTINGS_ID => Some(TrayEvent::Settings),
+                PERMISSIONS_ID => Some(TrayEvent::Permissions),
+                QUIT_ID => Some(TrayEvent::Quit),
+                // The status row is disabled, so it cannot be picked.
+                _ => None,
             };
+            trace(&format!("menu: clicked id={id:?} -> {picked:?}"));
             if let Some(picked) = picked {
                 let _ = events.send(picked);
+                // The window may be idle and not looking at its channel. Wake it so
+                // the click acts now rather than at some later repaint.
+                wake_ui();
+                trace(&format!("app: woke the window for {picked:?}"));
             }
         }
 
