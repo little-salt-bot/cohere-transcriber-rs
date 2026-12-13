@@ -62,7 +62,7 @@ pub fn run_overlay() -> eframe::Result<()> {
 }
 
 /// Open the settings window and block until it closes.
-pub fn run_settings() -> eframe::Result<()> {
+pub fn run_settings(tab: settings_window::Tab) -> eframe::Result<()> {
     require_display()?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -76,6 +76,6 @@ pub fn run_settings() -> eframe::Result<()> {
     eframe::run_native(
         "Cohere Transcriber — Settings",
         options,
-        Box::new(move |_cc| Ok(Box::new(SettingsApp::new(settings, path)))),
+        Box::new(move |_cc| Ok(Box::new(SettingsApp::new(settings, path, tab)))),
     )
 }

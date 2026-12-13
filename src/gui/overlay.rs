@@ -157,7 +157,8 @@ pub struct Overlay {
     listening_since: Option<Instant>,
     text_shown_at: Option<Instant>,
     /// Set when the user asked to open settings, so the parent can spawn it once.
-    pub open_settings: bool,
+    /// `Some(tab)` opens the settings window on that tab; `None` means closed.
+    pub open_settings: Option<String>,
     /// The window is placed on the first frame, once the monitor size is known.
     positioned: bool,
     /// Holds the control channel open for the life of the window. `None` when the
@@ -217,7 +218,7 @@ impl Overlay {
             ai_error: None,
             listening_since: None,
             text_shown_at: None,
-            open_settings: false,
+            open_settings: None,
             positioned: false,
             _ipc_server,
             ipc_requests,
@@ -363,7 +364,7 @@ impl Overlay {
                 ipc::Command::Start => self.session.start(),
                 ipc::Command::Stop => self.session.stop(),
                 ipc::Command::Cancel => self.session.cancel(),
-                ipc::Command::Settings => self.open_settings = true,
+                ipc::Command::Settings => self.open_settings = Some("audio".to_string()),
                 ipc::Command::Status => {
                     if let Some(reply) = request.reply {
                         let detail = serde_json::to_string(&self.detail)
@@ -409,11 +410,11 @@ impl Overlay {
             match event {
                 tray::TrayEvent::Toggle => self.session.toggle(),
                 tray::TrayEvent::ToggleOverlay => self.toggle_overlay_visibility(),
-                tray::TrayEvent::Settings => self.open_settings = true,
+                tray::TrayEvent::Settings => self.open_settings = Some("audio".to_string()),
                 tray::TrayEvent::Permissions => {
-                    // The permissions tab lives in the settings window; the dialog
-                    // itself has no separate entry point yet.
-                    self.open_settings = true;
+                    // Land on the Permissions tab, not the first tab. Otherwise
+                    // "Check Permissions..." is the same menu item as "Settings...".
+                    self.open_settings = Some("permissions".to_string());
                 }
                 tray::TrayEvent::Quit => {
                     if self.window_visible {
@@ -568,10 +569,11 @@ impl eframe::App for Overlay {
 
         // Open settings as a second process. The settings file is the contract, so
         // there is nothing else to share.
-        if self.open_settings {
-            self.open_settings = false;
+        if let Some(tab) = self.open_settings.take() {
             if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe).arg("settings").spawn();
+                let _ = std::process::Command::new(exe)
+                    .args(["settings", "--tab", &tab])
+                    .spawn();
             }
         }
 
@@ -664,7 +666,7 @@ impl Overlay {
                     .on_hover_text("Open Settings")
                     .clicked()
                 {
-                    self.open_settings = true;
+                    self.open_settings = Some("audio".to_string());
                 }
                 // The cancel button only exists while listening, so it is both the
                 // visibility test and the click test.

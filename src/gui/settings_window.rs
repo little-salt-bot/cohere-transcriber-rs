@@ -4,10 +4,12 @@
 //! Text Replacements, AI Cleanup, Shortcuts, Permissions. Every field writes
 //! through `Settings`, so this window and the CLI never disagree.
 //!
-//! Parity is honest about what does not exist yet. Four actions depend on
-//! subsystems that are still owed (microphone capture, global hotkeys, the AI
-//! cleanup pass, OS permission prompts). They render as disabled widgets with a
-//! note saying what they need, rather than as buttons that quietly do nothing.
+//! Parity is honest about what does not exist yet. Microphone capture, global
+//! hotkeys, the AI cleanup pass, and the permission probes are all built now, so
+//! what remains disabled is only what still needs a subsystem: the "record a
+//! shortcut by pressing it" affordance and the OS file picker for rule import and
+//! export. Those render as disabled widgets with a note naming what they need,
+//! rather than as buttons that quietly do nothing.
 
 use cohere_transcriber_rs::audio::{list_microphones, MicrophoneDevice};
 use cohere_transcriber_rs::config::{
@@ -18,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub enum Tab {
     AudioModel,
     Replacements,
     AiCleanup,
@@ -46,6 +48,22 @@ impl Tab {
     }
 }
 
+/// Map a `--tab` argument to a tab. Accepts short handles and display names, so
+/// `--tab "AI Cleanup"` works as well as `--tab ai`.
+pub fn parse_tab_arg(raw: &str) -> Option<Tab> {
+    Some(match raw.trim().to_ascii_lowercase().as_str() {
+        "audio" | "audio & model" | "audio model" => Tab::AudioModel,
+        "replacements" | "text replacements" | "rules" => Tab::Replacements,
+        "ai" | "ai cleanup" | "cleanup" => Tab::AiCleanup,
+        "shortcuts" | "hotkeys" => Tab::Shortcuts,
+        "permissions" | "perms" => Tab::Permissions,
+        _ => return None,
+    })
+}
+
+/// The tab names `--tab` accepts, for the help text and error message.
+pub const TAB_NAMES: &str = "audio, replacements, ai, shortcuts, permissions";
+
 pub struct SettingsApp {
     tab: Tab,
     settings: Settings,
@@ -72,7 +90,7 @@ pub struct SettingsApp {
 }
 
 impl SettingsApp {
-    pub fn new(settings: Settings, path: PathBuf) -> Self {
+    pub fn new(settings: Settings, path: PathBuf, tab: Tab) -> Self {
         let rules = settings
             .replacements
             .iter()
@@ -83,7 +101,7 @@ impl SettingsApp {
             })
             .collect();
         Self {
-            tab: Tab::AudioModel,
+            tab,
             settings,
             path,
             rules,
@@ -191,7 +209,22 @@ impl eframe::App for SettingsApp {
 
 /// A dimmed explanatory line. The Python dialog calls this `MutedLabel`.
 fn muted(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).weak().small());
+    // Explicit gray, not `.weak().small()`. The weak color plus a shrunken size
+    // read as noise on the dark panel, and these are the lines that explain what
+    // went wrong. Normal size, dimmer than body text but still legible.
+    ui.label(egui::RichText::new(text).color(MUTED_TEXT));
+}
+
+/// Helper-text gray. About 5.5:1 against the dark panel, so it clears WCAG AA
+/// for body text instead of looking like a disabled control.
+const MUTED_TEXT: egui::Color32 = egui::Color32::from_rgb(0xA8, 0xB0, 0xBE);
+
+/// Width for a form control in a two-column grid. Qt's `QFormLayout` stretches
+/// the field column to the dialog width; four hard-coded 360 px fields left the
+/// right half of the window empty. Capped so a short row like "Timeout: 8" does
+/// not stretch into a 700 px box.
+fn field_width(ui: &egui::Ui) -> f32 {
+    (ui.available_width() - 150.0).clamp(240.0, 520.0)
 }
 
 /// A widget that exists for layout parity but needs a subsystem that is not built.
@@ -267,6 +300,7 @@ impl SettingsApp {
 
         ui.group(|ui| {
             ui.label(egui::RichText::new("Speech Model, Language & Text Injection").strong());
+            let field_w = field_width(ui);
             egui::Grid::new("model_grid")
                 .num_columns(2)
                 .spacing([10.0, 6.0])
@@ -274,7 +308,7 @@ impl SettingsApp {
                     ui.label("Speech model:");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.model_id)
-                            .desired_width(360.0),
+                            .desired_width(field_w),
                     );
                     ui.end_row();
 
@@ -492,37 +526,86 @@ impl SettingsApp {
 
         ui.add_space(6.0);
 
-        egui::Grid::new("rules_grid")
-            .num_columns(6)
-            .striped(true)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                for heading in [
-                    "On",
-                    "Spoken Trigger / Pattern",
-                    "Replace With",
-                    "Case",
-                    "Whole Word",
-                    "Regex",
-                ] {
-                    ui.label(egui::RichText::new(heading).strong());
-                }
-                ui.end_row();
+        // Python's header sets the two text columns to Stretch and the rest to
+        // ResizeToContents. egui's Grid sizes every column to its content and
+        // ignores `desired_width`, so a Grid here can never fill the dialog: the
+        // table stopped at x=442 in a 900 px window and long replacements had
+        // nowhere to show. Explicit rows with `add_sized` give an exact width.
+        const ON_W: f32 = 26.0;
+        const CASE_W: f32 = 38.0;
+        const WORD_W: f32 = 88.0;
+        const REGEX_W: f32 = 58.0;
+        const GUTTER: f32 = 8.0 * 5.0;
+        let fixed = ON_W + CASE_W + WORD_W + REGEX_W;
+        let text_width = ((ui.available_width() - fixed - GUTTER) / 2.0).clamp(160.0, 420.0);
+        let row_h = 20.0;
 
-                for index in 0..self.rules.len() {
-                    let selected = self.selected_rule == Some(index);
-                    if ui.selectable_label(selected, "").clicked() {
-                        self.selected_rule = Some(index);
-                    }
-                    let rule = &mut self.rules[index];
-                    ui.add(egui::TextEdit::singleline(&mut rule.source).desired_width(220.0));
-                    ui.add(egui::TextEdit::singleline(&mut rule.replacement).desired_width(220.0));
-                    ui.checkbox(&mut rule.case_sensitive, "");
-                    ui.checkbox(&mut rule.whole_word, "");
-                    ui.checkbox(&mut rule.is_regex, "");
-                    ui.end_row();
+        let header = |ui: &mut egui::Ui| {
+            ui.horizontal(|ui| {
+                for (width, heading) in [
+                    (ON_W, "On"),
+                    (text_width, "Spoken Trigger / Pattern"),
+                    (text_width, "Replace With"),
+                    (CASE_W, "Case"),
+                    (WORD_W, "Whole Word"),
+                    (REGEX_W, "Regex"),
+                ] {
+                    ui.add_sized(
+                        [width, row_h],
+                        egui::Label::new(egui::RichText::new(heading).strong()),
+                    );
                 }
             });
+        };
+        header(ui);
+
+        for index in 0..self.rules.len() {
+            // Alternate the row fill the way QTableWidget's alternating colours do.
+            let fill = if index % 2 == 0 {
+                egui::Color32::TRANSPARENT
+            } else {
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+            };
+            egui::Frame::none().fill(fill).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // The `On` column is a real checkbox on `rule.enabled`, as in
+                    // Python. It used to be a row selector wearing the "On" header,
+                    // so a rule could not be switched off from the dialog at all.
+                    let mut enabled = self.rules[index].enabled;
+                    if ui
+                        .add_sized([ON_W, row_h], egui::Checkbox::without_text(&mut enabled))
+                        .changed()
+                    {
+                        self.rules[index].enabled = enabled;
+                    }
+                    let source = ui.add_sized(
+                        [text_width, row_h],
+                        egui::TextEdit::singleline(&mut self.rules[index].source),
+                    );
+                    let replacement = ui.add_sized(
+                        [text_width, row_h],
+                        egui::TextEdit::singleline(&mut self.rules[index].replacement),
+                    );
+                    ui.add_sized(
+                        [CASE_W, row_h],
+                        egui::Checkbox::without_text(&mut self.rules[index].case_sensitive),
+                    );
+                    ui.add_sized(
+                        [WORD_W, row_h],
+                        egui::Checkbox::without_text(&mut self.rules[index].whole_word),
+                    );
+                    ui.add_sized(
+                        [REGEX_W, row_h],
+                        egui::Checkbox::without_text(&mut self.rules[index].is_regex),
+                    );
+                    // Qt selects the whole row on click; focusing a cell is the
+                    // equivalent, and it is what Move Up/Down and Delete act on.
+                    if source.has_focus() || replacement.has_focus() {
+                        self.selected_rule = Some(index);
+                    }
+                });
+            });
+        }
 
         ui.add_space(10.0);
 
@@ -626,6 +709,7 @@ impl SettingsApp {
                     }
                 }
 
+                let field_w = field_width(ui);
                 egui::Grid::new("ai_grid")
                     .num_columns(2)
                     .spacing([10.0, 6.0])
@@ -652,7 +736,7 @@ impl SettingsApp {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.settings.postprocess.base_url)
                                 .hint_text("http://127.0.0.1:8080/v1")
-                                .desired_width(360.0),
+                                .desired_width(field_w),
                         );
                         ui.end_row();
 
@@ -660,7 +744,7 @@ impl SettingsApp {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.settings.postprocess.model)
                                 .hint_text("model id, exactly as the endpoint spells it")
-                                .desired_width(360.0),
+                                .desired_width(field_w),
                         );
                         ui.end_row();
 
@@ -669,7 +753,7 @@ impl SettingsApp {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.settings.postprocess.api_key)
                                     .password(!self.show_api_key)
-                                    .desired_width(360.0),
+                                    .desired_width(field_w),
                             );
                             ui.checkbox(&mut self.show_api_key, "Show");
                         });
@@ -679,7 +763,7 @@ impl SettingsApp {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.settings.postprocess.api_key_env)
                                 .hint_text("e.g. OPENAI_API_KEY — wins over the key above")
-                                .desired_width(360.0),
+                                .desired_width(field_w),
                         );
                         ui.end_row();
 
@@ -948,7 +1032,7 @@ impl SettingsApp {
             muted(
                 ui,
                 &format!(
-                    "Local IPC endpoint: {} • needs the IPC server (owed)",
+                    "Local IPC endpoint: {} • the running app serves this while the overlay is open",
                     if self.settings.ipc_port == 0 {
                         "127.0.0.1 (auto)".to_string()
                     } else {

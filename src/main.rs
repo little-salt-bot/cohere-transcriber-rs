@@ -27,7 +27,11 @@ enum Command {
     /// Open the floating overlay. This is also what no argument does.
     Overlay,
     /// Open the settings window.
-    Settings,
+    Settings {
+        /// Which tab to show first. Accepts a short handle or the tab's name.
+        #[arg(long)]
+        tab: Option<String>,
+    },
     /// Transcribe a WAV file and print the text. No microphone, no injection.
     Transcribe {
         wav: PathBuf,
@@ -138,13 +142,24 @@ fn main() -> Result<()> {
                 anyhow::bail!("this build has no GUI. Rebuild with --features gui.");
             }
         }
-        Some(Command::Settings) => {
+        Some(Command::Settings { tab }) => {
             #[cfg(feature = "gui")]
             {
-                return gui::run_settings().map_err(|error| anyhow::anyhow!("{error}"));
+                let tab = match tab {
+                    Some(raw) => match gui::settings_window::parse_tab_arg(&raw) {
+                        Some(tab) => tab,
+                        None => anyhow::bail!(
+                            "unknown tab `{raw}`. Valid tabs: {}",
+                            gui::settings_window::TAB_NAMES
+                        ),
+                    },
+                    None => gui::settings_window::Tab::AudioModel,
+                };
+                return gui::run_settings(tab).map_err(|error| anyhow::anyhow!("{error}"));
             }
             #[cfg(not(feature = "gui"))]
             {
+                let _ = tab;
                 anyhow::bail!("this build has no GUI. Rebuild with --features gui.");
             }
         }
@@ -293,6 +308,8 @@ fn main() -> Result<()> {
             }
         }
         Some(Command::Type { text }) => {
+            #[cfg(not(feature = "inject"))]
+            let _ = &text;
             #[cfg(feature = "inject")]
             {
                 let settings = Settings::load(&cohere_transcriber_rs::config::settings_path())?;
