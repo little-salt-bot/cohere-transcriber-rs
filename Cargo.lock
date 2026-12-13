@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "cohere-transcriber-rs"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -622,6 +622,7 @@ dependencies = [
  "sha2",
  "tray-icon",
  "ureq 2.12.1",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

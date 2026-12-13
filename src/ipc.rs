@@ -80,6 +80,49 @@ pub fn state_path() -> PathBuf {
     crate::config::runtime_dir().join("ipc.json")
 }
 
+/// Where the single-instance lock lives.
+pub fn instance_lock_path() -> PathBuf {
+    crate::config::runtime_dir().join("instance.lock")
+}
+
+/// The single-instance lock, held for the life of the process.
+///
+/// Two copies would fight for the microphone, the control port, and the tray. The
+/// port alone is not enough: the second copy used to bind-fail, log a warning, and
+/// carry on. Nor is pinging the control channel, because a ping fails while the
+/// first copy is still loading its model — exactly when a user double-clicks again.
+///
+/// The OS releases this lock when the process ends, so a crash cannot leave a stale
+/// one behind.
+pub struct InstanceLock {
+    _file: std::fs::File,
+}
+
+impl InstanceLock {
+    /// Take the lock, or return `None` when another copy already holds it.
+    pub fn acquire(path: &Path) -> Result<Option<InstanceLock>> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("opening the single-instance lock at {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(InstanceLock { _file: file })),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Take the lock at its default location.
+    pub fn acquire_default() -> Result<Option<InstanceLock>> {
+        Self::acquire(&instance_lock_path())
+    }
+}
+
 pub struct Server {
     state_path: PathBuf,
     shutdown: Sender<()>,
@@ -390,15 +433,35 @@ pub fn send_to(path: &Path, command: Command) -> Result<String> {
     }
 }
 
-/// True when something is answering on the control channel. Used to decide
-/// whether this launch is the first copy.
-pub fn is_running() -> bool {
-    send(Command::Ping).is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_instance_lock_is_exclusive() {
+        let dir = std::env::temp_dir().join(format!("transcriber-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("instance.lock");
+
+        let first = InstanceLock::acquire(&path).expect("acquiring the lock should not error");
+        assert!(first.is_some(), "the first copy takes the lock");
+        assert!(
+            InstanceLock::acquire(&path)
+                .expect("acquiring the lock should not error")
+                .is_none(),
+            "a second copy must not start alongside the first"
+        );
+
+        drop(first);
+        assert!(
+            InstanceLock::acquire(&path)
+                .expect("acquiring the lock should not error")
+                .is_some(),
+            "the lock must be reusable once the first copy releases it"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn commands_round_trip_through_their_names() {

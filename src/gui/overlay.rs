@@ -441,13 +441,14 @@ impl Overlay {
                     self.open_settings = Some("permissions".to_string());
                 }
                 tray::TrayEvent::Quit => {
-                    if self.window_visible {
-                        // Nothing to restore later, so leave the tray icon the way a
-                        // real quit would.
-                        if let Some(cmd) = &self.tray_cmd {
-                            let _ = cmd.send(tray::TrayCommand::Shutdown);
-                        }
+                    // Ask the tray thread to take the icon down, then give it one
+                    // tick to do so. `process::exit` skips destructors, so without
+                    // this wait the icon outlives the process and Windows keeps
+                    // showing it until Explorer re-reads its cache.
+                    if let Some(cmd) = &self.tray_cmd {
+                        let _ = cmd.send(tray::TrayCommand::Shutdown);
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
                     std::process::exit(0);
                 }
             }

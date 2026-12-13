@@ -60,6 +60,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      # The tray is opt-in, so the default test run never compiles it. Its two
+      # failure modes are both silent — the icon renders, appears, and then either
+      # ignores every click (a thread that does not pump) or leaves ghosts behind —
+      # so the icon renderer and the Windows message pump need their own run.
+      - name: Test with the tray
+        run: cargo test --features tray
+
       # Full build, the artifact a user downloads. `tray` is opt-in so a headless
       # box never needs GTK, but the shipped binary has it.
       - name: Build release

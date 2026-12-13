@@ -1,6 +1,6 @@
 [package]
 name = "cohere-transcriber-rs"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 license = "MIT"
 description = "Cohere Transcribe desktop dictation in Rust: push-to-talk, on-device inference, text replacement, cross-platform binaries"
@@ -34,12 +34,23 @@ inject = ["dep:enigo", "dep:arboard"]
 # System tray. On Linux this links GTK3 + libayatana-appindicator3, so it stays a
 # separate feature: a headless build and the CI matrix do not need it, and the
 # package tree is large enough that a user should opt in deliberately.
-tray = ["dep:tray-icon", "dep:gtk"]
+tray = ["dep:tray-icon", "dep:gtk", "dep:windows-sys"]
 
 # GTK3 is only needed on Linux, and only to pump the event loop on the tray
 # thread. Windows and macOS use their own native tray code with no GTK at all.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gtk = { version = "0.19", optional = true }
+
+# Windows needs the opposite: the tray builds its menu on a hidden window owned by
+# the tray thread, and `muda` reports a click by posting `WM_COMMAND` to it. Those
+# messages are only delivered while that thread pumps, so the tray thread pumps.
+# Without this the icon appeared and no menu item ever worked.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dependencies]
 anyhow = "1"

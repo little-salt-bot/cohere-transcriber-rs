@@ -124,15 +124,23 @@ fn control(command: cohere_transcriber_rs::ipc::Command) -> Result<()> {
 }
 
 /// A second double-click must do something visible instead of starting a rival
-/// copy that would fight for the microphone and the control port.
+/// copy that would fight for the microphone, the control port, and the tray.
+///
+/// Returns the lock, which the caller must keep alive for the life of the process.
 #[cfg(feature = "gui")]
-fn hand_over_to_running_copy() -> Result<()> {
-    if cohere_transcriber_rs::ipc::is_running() {
-        let _ = cohere_transcriber_rs::ipc::send(cohere_transcriber_rs::ipc::Command::Show);
-        println!("Cohere Transcriber is already running. Asked the existing copy to show itself.");
-        return Ok(());
+fn hand_over_to_running_copy() -> Result<cohere_transcriber_rs::ipc::InstanceLock> {
+    match cohere_transcriber_rs::ipc::InstanceLock::acquire_default()? {
+        Some(lock) => Ok(lock),
+        None => {
+            // Another copy owns the lock. Ask it to show itself if it is answering,
+            // then leave without touching the port or the tray.
+            let _ = cohere_transcriber_rs::ipc::send(cohere_transcriber_rs::ipc::Command::Show);
+            println!(
+                "Cohere Transcriber is already running. Asked the existing copy to show itself."
+            );
+            std::process::exit(0);
+        }
     }
-    Ok(())
 }
 
 /// A windowed build has no console, so a panic would otherwise be silent: the
@@ -166,7 +174,9 @@ fn main() -> Result<()> {
         None => {
             #[cfg(feature = "gui")]
             {
-                hand_over_to_running_copy()?;
+                // Held until the process ends. Dropping it would release the lock
+                // and let a second copy start.
+                let _instance = hand_over_to_running_copy()?;
                 return gui::run_overlay().map_err(|error| anyhow::anyhow!("{error}"));
             }
             #[cfg(not(feature = "gui"))]
@@ -180,7 +190,9 @@ fn main() -> Result<()> {
         Some(Command::Overlay) => {
             #[cfg(feature = "gui")]
             {
-                hand_over_to_running_copy()?;
+                // Held until the process ends. Dropping it would release the lock
+                // and let a second copy start.
+                let _instance = hand_over_to_running_copy()?;
                 return gui::run_overlay().map_err(|error| anyhow::anyhow!("{error}"));
             }
             #[cfg(not(feature = "gui"))]

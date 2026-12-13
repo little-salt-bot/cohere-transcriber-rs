@@ -388,6 +388,29 @@ fn build_menu(handles: &MenuHandles) -> Submenu {
     menu
 }
 
+/// Drain this thread's Win32 message queue.
+///
+/// `tray-icon` builds the tray on a hidden window owned by the calling thread, and
+/// `muda` reports a menu click by posting `WM_COMMAND` to that window. Nothing
+/// dispatches those messages unless this thread pumps, which is why the icon
+/// appeared but no menu item ever reacted.
+#[cfg(target_os = "windows")]
+fn pump_windows_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    };
+    // SAFETY: `msg` is a zeroed, thread-local buffer. PeekMessageW writes into it
+    // and only reads it while it holds a message. A null filter means "every window
+    // owned by this thread", which is the tray's hidden window.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
 fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: impl Fn(String)) {
     // GTK owns the AppIndicator, so it has to be initialised on this thread before
     // any tray call. Every later GTK touch stays on this thread too.
@@ -435,6 +458,8 @@ fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: imp
     let mut overlay_hint = String::new();
     let mut pulse_on = true;
     let mut last_pulse = std::time::Instant::now();
+    // Every value already pushed to the platform. A quiet tick must touch nothing.
+    let mut drawn: Option<(SessionState, bool, String, String, String, String)> = None;
     let menu_events = MenuEvent::receiver();
 
     loop {
@@ -485,45 +510,61 @@ fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: imp
             }
         }
 
-        // Pulse while listening: one flip every 550 ms, as the Qt app does.
+        // Pulse while listening: one flip every 550 ms, as the Qt app does. The
+        // repaint below is what notices that `pulse_on` moved.
         if state.is_listening() {
             if last_pulse.elapsed() >= std::time::Duration::from_millis(550) {
                 pulse_on = !pulse_on;
                 last_pulse = std::time::Instant::now();
-                if let Ok(icon) = Icon::from_rgba(render_icon(state, pulse_on), SIZE, SIZE) {
-                    let _ = tray.set_icon(Some(icon));
-                }
             }
         } else {
             // Reset so the next listening session starts on the bright frame.
             pulse_on = true;
         }
 
-        // Repaint the icon, the header, the tooltip and the two verbs.
-        if let Ok(icon) = Icon::from_rgba(render_icon(state, pulse_on), SIZE, SIZE) {
-            let _ = tray.set_icon(Some(icon));
+        // Repaint the icon, the header, the tooltip and the two verbs, but only
+        // when something actually changed. Every icon push is a Shell_NotifyIcon
+        // round trip on Windows, and repeating it 33 times a second made Explorer
+        // accumulate duplicate icons in the notification area.
+        let wanted = (
+            state,
+            pulse_on,
+            status_label(&detail, state),
+            toggle_label(state.is_listening(), &toggle_hint),
+            overlay_label(overlay_visible, &overlay_hint),
+            tooltip(&detail, state),
+        );
+        if drawn.as_ref() != Some(&wanted) {
+            let (_, _, status_text, toggle_text, overlay_text, tip) = &wanted;
+            if let Ok(icon) = Icon::from_rgba(render_icon(state, pulse_on), SIZE, SIZE) {
+                let _ = tray.set_icon(Some(icon));
+            }
+            handles.status.set_text(status_text);
+            handles.toggle.set_text(toggle_text);
+            handles.overlay.set_text(overlay_text);
+            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+            let _ = tray.set_tooltip(Some(tip));
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            let _ = tip;
+            drawn = Some(wanted);
         }
-        handles.status.set_text(status_label(&detail, state));
-        handles
-            .toggle
-            .set_text(toggle_label(state.is_listening(), &toggle_hint));
-        handles
-            .overlay
-            .set_text(overlay_label(overlay_visible, &overlay_hint));
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-        let _ = tray.set_tooltip(Some(tooltip(&detail, state)));
 
         // Pump the platform event loop. GTK dispatches AppIndicator and menu
-        // clicks; the other platforms do their own dispatch inside `tray-icon`, so
-        // a plain sleep is enough there.
+        // clicks on Linux; Windows needs its own pump, because the tray's menu is
+        // a Win32 menu on a hidden window owned by this thread.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         while gtk::events_pending() {
             gtk::main_iteration_do(false);
         }
+        #[cfg(target_os = "windows")]
+        pump_windows_messages();
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
 
-    // Dropping the icon removes it from the tray.
+    // Take the icon down before dropping it: a visible icon whose window is about
+    // to disappear is what Windows leaves behind as a ghost until Explorer
+    // re-reads its cache.
+    let _ = tray.set_visible(false);
     drop(tray);
 }
 
@@ -668,5 +709,50 @@ mod tests {
             tooltip("", SessionState::Listening),
             "Cohere Transcriber — Listening"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_tests {
+    use super::pump_windows_messages;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP,
+    };
+
+    /// The tray's menu is a Win32 menu, so a click arrives as a posted message. A
+    /// thread that never pumps never sees one, and the failure is silent: the icon
+    /// still appears and simply ignores every click. Pin the pump.
+    #[test]
+    fn the_pump_drains_a_posted_message() {
+        // The first call creates this thread's message queue, which
+        // PostThreadMessageW requires to exist.
+        pump_windows_messages();
+
+        // SAFETY: no window handles are involved. This only touches this thread's
+        // own queue, and `msg` is a zeroed local buffer.
+        unsafe {
+            let thread = GetCurrentThreadId();
+            assert_ne!(
+                PostThreadMessageW(thread, WM_APP + 1, 0, 0),
+                0,
+                "PostThreadMessageW should queue a message"
+            );
+
+            let mut msg: MSG = std::mem::zeroed();
+            assert_ne!(
+                PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE),
+                0,
+                "the posted message should be waiting"
+            );
+
+            pump_windows_messages();
+
+            assert_eq!(
+                PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE),
+                0,
+                "the pump must drain the whole queue"
+            );
+        }
     }
 }
