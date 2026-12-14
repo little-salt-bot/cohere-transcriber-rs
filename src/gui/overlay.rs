@@ -574,8 +574,8 @@ impl eframe::App for Overlay {
 
         // One line every five seconds. If the window ever stops drawing again, the
         // log goes quiet and says so, instead of the app just seeming dead.
-        #[cfg(feature = "tray")]
         if self.last_beat.elapsed() >= Duration::from_secs(5) {
+            #[cfg(feature = "tray")]
             tray::trace_app(&format!(
                 "ui: alive, overlay visible={}",
                 self.window_visible
