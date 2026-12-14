@@ -217,6 +217,31 @@ jobs:
           path: installer/Output/*.exe
           if-no-files-found: error
 
+      # A green compile only proves the script parsed. Install it the way a user
+      # will, then start the installed exe, so a wrong [Files] path or a missing
+      # DLL fails the job instead of the user's machine.
+      - name: Install and run from the installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem "installer\Output\*.exe" | Select-Object -First 1).FullName
+          $dir = "C:\ct-install-test"
+          $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir"
+          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
+
+          Get-ChildItem $dir | Select-Object Name, Length
+          if (-not (Test-Path "$dir\transcriber.exe")) { throw "the exe was not installed" }
+          $dlls = (Get-ChildItem $dir -Filter *.dll).Count
+          Write-Host "installed $dlls runtime DLLs"
+          if ($dlls -lt 7) { throw "only $dlls DLLs installed, the exe needs 7" }
+
+          # -Wait is required: a windowed exe returns at once when called directly,
+          # so the exit code would be lost.
+          $run = Start-Process -FilePath "$dir\transcriber.exe" -ArgumentList '--version' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "installed exe exited $($run.ExitCode)" }
+          Write-Host "installed exe starts and exits cleanly"
+
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.os }}
