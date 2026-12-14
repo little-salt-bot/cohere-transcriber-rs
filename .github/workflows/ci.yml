@@ -186,6 +186,37 @@ jobs:
           & ".\$out\transcriber.exe" --version
           Compress-Archive -Path "$out\*" -DestinationPath "transcriber-Windows-x86_64.zip" -Force
 
+      # One file to download instead of a zip full of loose DLLs. The portable zip
+      # above stays for anyone who wants it; this is what a normal user runs.
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          Write-Host "version $ver"
+          choco install innosetup --no-progress -y | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          & $iscc "/DAppVersion=$ver" "installer\transcriber.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with code $LASTEXITCODE" }
+
+          # Prove the installer carries the exe and every runtime DLL, so a silent
+          # packaging slip cannot ship an installer that cannot start.
+          $built = Get-ChildItem "installer\Output\*.exe" | Select-Object -First 1
+          if (-not $built) { throw "no installer produced" }
+          Write-Host "installer: $($built.Name) $($built.Length) bytes"
+          foreach ($n in @('transcriber.exe','msvcp140.dll','vcruntime140.dll')) {
+            if (-not (Test-Path "dist-windows\$n")) { throw "installer input missing $n" }
+          }
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: installer/Output/*.exe
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.os }}

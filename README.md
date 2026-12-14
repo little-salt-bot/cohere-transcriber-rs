@@ -71,7 +71,7 @@ embedded.
 | WAV input, any rate or channel count, to 16 kHz mono | done, tested |
 | ONNX inference: features, encoder, cached decoder | done, verified against the Python reference transcript |
 | Model fetch on demand, SHA-256 pinned, works with no env vars | done |
-| Linux, Windows and macOS binaries from CI | done, on every push and tag. Windows ships as a self-contained zip; all three are executed in CI, not just linked |
+| Linux, Windows and macOS binaries from CI | done, on every push and tag. Windows ships an installer plus a portable zip; all three are executed in CI, not just linked |
 | macOS binary | done, on every push and tag |
 | Microphone capture, 16 kHz mono, device pick by name with fallback to default | done, `cpal` behind the `audio` feature. Device stays on its own thread because `cpal::Stream` is not `Send` |
 | Dictation session state machine: toggle records, toggle transcribes, cancel discards | done, `session.rs`. Runs the replacement rules on the transcript and reports levels for the meter |
@@ -101,11 +101,16 @@ embedded.
   therefore has no terminal output, so the subcommands in the block above are Linux
   and macOS tools. A panic is written to `%APPDATA%\cohere-transcriber\crash.log`,
   since there is no console to print it.
-- Windows: the zip already contains the VC++ runtime
-  (`msvcp140`, `msvcp140_1`, `vcruntime140`, `vcruntime140_1`), so no Redistributable
-  install and no admin rights are needed. `DirectML.dll` comes from the OS, so bare
-  Server SKUs without that component cannot load the model. See `PLAN.md`,
-  "The Windows runtime".
+- Windows: **use the installer** (`transcriber-setup-<version>.exe`). It installs the
+  exe and its runtime DLLs into one directory, adds a Start Menu shortcut, and can
+  start the app at sign-in. It needs no admin rights by default. The portable zip
+  stays available and holds the same files loose.
+- Windows: the runtime is bundled, so no Redistributable install is needed. The exe
+  imports seven CRT DLLs (`msvcp140`, `msvcp140_1`, `msvcp140_2`, `concrt140`,
+  `vccorlib140`, `vcruntime140`, `vcruntime140_1`). They must sit beside the exe:
+  app-local deployment does not search subdirectories. `DirectML.dll` comes from the
+  OS, so bare Server SKUs without that component cannot load the model. See
+  `PLAN.md`, "The Windows runtime".
 - About 700 MB of disk for the model graphs, plus 2 GB for `target/`.
 
 ## Inference model
