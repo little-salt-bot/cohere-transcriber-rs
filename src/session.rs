@@ -76,6 +76,14 @@ impl DictationSession {
         }
     }
 
+    /// Replace the settings after the file changed on disk.
+    ///
+    /// A recording in progress keeps its samples; only the next stop uses the new
+    /// values, such as the microphone or the replacement rules.
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
     pub fn state(&self) -> SessionState {
         self.state
     }

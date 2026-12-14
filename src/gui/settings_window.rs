@@ -119,6 +119,17 @@ pub struct SettingsApp {
     /// Set while a job runs, so Cancel reaches the worker between chunks.
     file_cancel: Option<Arc<AtomicBool>>,
     file_status: String,
+    /// Which shortcut row is waiting for a key press. The user presses the
+    /// combination instead of typing it, which is what everybody tries first.
+    capturing: Option<ShortcutRow>,
+}
+
+/// The three shortcut rows on the Shortcuts tab.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ShortcutRow {
+    Toggle,
+    Cancel,
+    Overlay,
 }
 
 impl SettingsApp {
@@ -153,6 +164,7 @@ impl SettingsApp {
             file_job: None,
             file_cancel: None,
             file_status: String::new(),
+            capturing: None,
         }
     }
 
@@ -407,7 +419,94 @@ fn existing_parent(path: &str) -> Option<PathBuf> {
         .map(|dir| dir.to_path_buf())
 }
 
+impl SettingsApp {
+    /// The current combination for one row.
+    fn shortcut(&self, row: ShortcutRow) -> &str {
+        match row {
+            ShortcutRow::Toggle => &self.settings.shortcut_toggle,
+            ShortcutRow::Cancel => &self.settings.shortcut_cancel,
+            ShortcutRow::Overlay => &self.settings.shortcut_overlay,
+        }
+    }
+
+    fn set_shortcut(&mut self, row: ShortcutRow, value: String) {
+        match row {
+            ShortcutRow::Toggle => self.settings.shortcut_toggle = value,
+            ShortcutRow::Cancel => self.settings.shortcut_cancel = value,
+            ShortcutRow::Overlay => self.settings.shortcut_overlay = value,
+        }
+    }
+
+    /// One row: the combination as a button, and a Clear button.
+    ///
+    /// Clicking the combination arms capture, and the next key press becomes the
+    /// shortcut. Typing the portable form by hand was the only way before, which
+    /// looked like "the shortcut cannot be set".
+    fn shortcut_row(&mut self, ui: &mut egui::Ui, row: ShortcutRow, label: &str) {
+        ui.label(label);
+        let current = self.shortcut(row).to_string();
+        let armed = self.capturing == Some(row);
+        let shown = if armed {
+            "Press the keys...".to_string()
+        } else if current.is_empty() {
+            "(none)".to_string()
+        } else {
+            current.clone()
+        };
+        let button = ui.add_sized([190.0, 22.0], egui::Button::new(shown));
+        if button
+            .on_hover_text("Click, then press the keys. Escape cancels.")
+            .clicked()
+        {
+            self.capturing = if armed { None } else { Some(row) };
+        }
+        if ui
+            .add_enabled(!current.is_empty(), egui::Button::new("Clear"))
+            .clicked()
+        {
+            self.set_shortcut(row, String::new());
+            self.capturing = None;
+        }
+        ui.end_row();
+    }
+
+    /// Turn the next key press into the shortcut that is waiting for one.
+    fn capture_keys(&mut self, ctx: &egui::Context) {
+        let Some(row) = self.capturing else {
+            return;
+        };
+        // Keep drawing while armed, so the button says it is waiting.
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+
+        let picked = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some((*modifiers, *key)),
+                _ => None,
+            })
+        });
+        let Some((modifiers, key)) = picked else {
+            return;
+        };
+        // A bare Escape cancels the capture. With a modifier it is a real shortcut.
+        if key == egui::Key::Escape && !modifiers.any() {
+            self.capturing = None;
+            return;
+        }
+        if let Some(text) = super::hotkeys::portable(modifiers, key) {
+            self.set_shortcut(row, text);
+            self.capturing = None;
+        }
+    }
+}
+
 impl eframe::App for SettingsApp {
+    // ---- Shortcut capture -----------------------------------------------------
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // An in-flight endpoint test has no other wake-up source, so keep the
         // frame clock running while one is outstanding.
@@ -421,6 +520,8 @@ impl eframe::App for SettingsApp {
             self.poll_permission_check();
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
+
+        self.capture_keys(ctx);
 
         // And for a whole-file job, which reports once per 30 s chunk.
         self.poll_file_job();
@@ -1228,29 +1329,12 @@ impl SettingsApp {
                 "Handle global keyboard shortcuts in the overlay (works from any app)",
             );
             egui::Grid::new("hotkey_grid")
-                .num_columns(2)
+                .num_columns(3)
                 .spacing([10.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Toggle Dictation (Start / Stop):");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.shortcut_toggle)
-                            .desired_width(180.0),
-                    );
-                    ui.end_row();
-
-                    ui.label("Cancel Dictation:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.shortcut_cancel)
-                            .desired_width(180.0),
-                    );
-                    ui.end_row();
-
-                    ui.label("Show / Hide Overlay:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.shortcut_overlay)
-                            .desired_width(180.0),
-                    );
-                    ui.end_row();
+                    self.shortcut_row(ui, ShortcutRow::Toggle, "Toggle Dictation (Start / Stop):");
+                    self.shortcut_row(ui, ShortcutRow::Cancel, "Cancel Dictation:");
+                    self.shortcut_row(ui, ShortcutRow::Overlay, "Show / Hide Overlay:");
                 });
             if ui.button("Reset Default Shortcuts").clicked() {
                 self.settings.shortcut_toggle = "Alt+Space".to_string();
@@ -1260,13 +1344,13 @@ impl SettingsApp {
             }
             muted(
                 ui,
-                "Defaults use three keys, because two-key combinations clash with other apps. \
-                 Avoid Ctrl+Alt plus a letter: with an international layout that is AltGr.",
+                "Click a shortcut, then press the combination. Press Escape to cancel, Clear to \
+                 leave it unset, and Save Settings to apply.",
             );
             muted(
                 ui,
-                "Recording a shortcut by pressing it needs `global-hotkey`. The text fields are \
-                 the portable form and are what the file stores.",
+                "Defaults use three keys, because two-key combinations clash with other apps. \
+                 Avoid Ctrl+Alt plus a letter: with an international layout that is AltGr.",
             );
         });
 

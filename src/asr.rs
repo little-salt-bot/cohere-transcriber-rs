@@ -74,6 +74,15 @@ pub fn transcribe_samples(audio: &[f32], settings: &Settings) -> Result<String> 
     Transcriber::new(settings)?.transcribe(audio)
 }
 
+/// Open the graphs in the background, so the first dictation does not wait.
+///
+/// The work happens on the calling thread. A caller that cannot block, such as a
+/// window starting up, runs this on its own thread. Errors are dropped here: the
+/// first transcription reports the same failure where it can be shown.
+pub fn warm() -> Result<()> {
+    engine().map(|_| ())
+}
+
 /// A loaded model.
 ///
 /// Opening the three ONNX sessions costs about two seconds, which is longer than a

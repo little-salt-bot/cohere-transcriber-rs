@@ -185,6 +185,11 @@ pub struct Overlay {
     /// Last time a frame logged that the loop is running, so a silent stall shows
     /// up in `tray.log` instead of nowhere.
     last_beat: Instant,
+    /// Modification time of `settings.json` when it was last read. The settings
+    /// window is a second process, so this is how a saved shortcut reaches us.
+    settings_stamp: Option<std::time::SystemTime>,
+    /// Whether a background thread has been asked to load the model.
+    warming: bool,
 }
 
 impl Overlay {
@@ -238,6 +243,8 @@ impl Overlay {
             overlay_hint: String::new(),
             toggle_hint: String::new(),
             last_beat: Instant::now(),
+            settings_stamp: stamp(&settings_path()),
+            warming: false,
         }
     }
 
@@ -547,6 +554,73 @@ impl Drop for Overlay {
     }
 }
 
+impl Overlay {
+    /// A cheap change stamp for the settings file.
+    ///
+    /// The settings window runs as a separate process, so a saved change only
+    /// reaches the overlay through the file. One `stat` per frame costs nothing and
+    /// needs no change notifications.
+    fn maybe_reload_settings(&mut self, ctx: &egui::Context) {
+        if self.settings_stamp.is_none() {
+            self.settings_stamp = stamp(&settings_path());
+            return;
+        }
+        let now = stamp(&settings_path());
+        if now == self.settings_stamp {
+            return;
+        }
+        self.settings_stamp = now;
+        let fresh = Settings::load(&settings_path()).unwrap_or_default();
+        let shortcuts_changed = fresh.hotkeys_enabled != self.settings.hotkeys_enabled
+            || fresh.shortcut_toggle != self.settings.shortcut_toggle
+            || fresh.shortcut_cancel != self.settings.shortcut_cancel
+            || fresh.shortcut_overlay != self.settings.shortcut_overlay;
+
+        if shortcuts_changed {
+            // Drop the old registrations first: the new manager cannot claim a
+            // combination the old one still holds.
+            self.hotkeys = super::hotkeys::none();
+            let (hotkeys, problems) = Hotkeys::new(&fresh);
+            self.hotkeys = hotkeys;
+            for problem in problems {
+                eprintln!("warning: {problem}");
+            }
+            #[cfg(feature = "tray")]
+            tray::trace_app("settings: shortcuts registered again");
+            ctx.request_repaint();
+        }
+
+        self.settings = fresh.clone();
+        self.session.set_settings(fresh);
+        // Force the tray to redraw the shortcut hints it shows in the menu.
+        self.toggle_hint.clear();
+        self.overlay_hint.clear();
+    }
+
+    /// Load the model now, on a worker thread, so the first dictation is not the
+    /// one that waits for it.
+    ///
+    /// Waits for an in-progress download: two threads writing the same graphs
+    /// would fight over the files.
+    fn warm_model(&mut self) {
+        if self.warming || self.download.busy() {
+            return;
+        }
+        self.warming = true;
+        std::thread::Builder::new()
+            .name("transcriber-warmup".to_string())
+            .spawn(|| {
+                // A failure is reported by the first transcription, where there is
+                // a window to show it in.
+                if cohere_transcriber_rs::asr::warm().is_ok() {
+                    #[cfg(feature = "tray")]
+                    tray::trace_app("model: loaded in the background");
+                }
+            })
+            .ok();
+    }
+}
+
 impl eframe::App for Overlay {
     /// A transparent window: the card draws its own background.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -567,6 +641,8 @@ impl eframe::App for Overlay {
         if !self.download.busy() && self.detail == "Waiting for the model download" {
             self.detail = "Ready".to_string();
         }
+        self.warm_model();
+        self.maybe_reload_settings(ctx);
         self.handle_ipc();
         self.handle_hotkeys();
         self.handle_tray();
@@ -780,12 +856,11 @@ impl Overlay {
             ui.id().with("overlay_drag"),
             egui::Sense::click_and_drag(),
         );
-        if response.dragged() {
-            let delta = ctx.input(|input| input.pointer.delta());
-            if let Some(current) = ctx.input(|input| input.viewport().outer_rect) {
-                let moved = current.min + delta;
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(moved));
-            }
+        if response.drag_started() {
+            // Let the window manager move the window. The previous code re-applied
+            // the pointer delta on every frame, so the window trailed the cursor by
+            // a frame, and any dropped frame left it behind for good.
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         if response.drag_stopped() {
             // Persist the drop position so the next launch lands where the user left it.
@@ -814,6 +889,13 @@ fn badge(
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).size(11.0).color(fg));
         });
+}
+
+/// Modification time of a file, or `None` when it cannot be read.
+fn stamp(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
 }
 
 /// Where the overlay should appear on first run: centred horizontally, 56 px above
