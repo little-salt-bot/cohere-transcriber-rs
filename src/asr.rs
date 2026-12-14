@@ -21,7 +21,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::{DynValue, Tensor};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::config::Settings;
@@ -74,25 +74,22 @@ pub fn transcribe_samples(audio: &[f32], settings: &Settings) -> Result<String> 
     Transcriber::new(settings)?.transcribe(audio)
 }
 
-/// A loaded model, kept between calls.
+/// A loaded model.
 ///
-/// Loading fetches missing graphs and opens three ONNX sessions. A whole-file job
-/// reads dozens of chunks, so it loads once and reuses this instead of paying that
-/// cost per chunk.
+/// Opening the three ONNX sessions costs about two seconds, which is longer than a
+/// short dictation takes to transcribe. The graphs and the vocab are therefore kept
+/// for the life of the process in [`engine`] and [`vocab`], so the cost is paid once
+/// at the first transcription instead of on every dictation.
 pub struct Transcriber {
-    engine: Engine,
-    vocab: Vocab,
+    vocab: &'static Vocab,
     prompt_ids: Vec<i32>,
 }
 
 impl Transcriber {
     pub fn new(settings: &Settings) -> Result<Self> {
         let prompt_ids = prompt::build(&settings.transcript_mode, &settings.language);
-        let vocab = Vocab::from_path(&vocab_path()?).context("loading the vocab")?;
-        let engine = Engine::load()?;
         Ok(Self {
-            engine,
-            vocab,
+            vocab: vocab()?,
             prompt_ids,
         })
     }
@@ -102,10 +99,45 @@ impl Transcriber {
         if audio.is_empty() {
             bail!("no samples to transcribe");
         }
-        let (tokens, timings) = self.engine.run(audio, &self.prompt_ids)?;
+        let engine = engine()?;
+        // A panic inside a previous run would poison the lock; report it rather than
+        // unwrapping, so a broken dictation never takes the process down.
+        let mut engine = engine
+            .lock()
+            .map_err(|_| anyhow!("the model engine was poisoned by an earlier panic"))?;
+        let (tokens, timings) = engine.run(audio, &self.prompt_ids)?;
         timings.report(audio);
         Ok(self.vocab.decode(&tokens))
     }
+}
+
+/// The three graphs, loaded once and shared by every later transcription.
+///
+/// A failed load leaves the cell empty on purpose: the next call, for example after
+/// the download finishes, gets another try instead of a permanent error.
+fn engine() -> Result<&'static Mutex<Engine>> {
+    static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
+    if let Some(engine) = ENGINE.get() {
+        return Ok(engine);
+    }
+    let loaded = Engine::load()?;
+    let _ = ENGINE.set(Mutex::new(loaded));
+    ENGINE
+        .get()
+        .ok_or_else(|| anyhow!("the model engine was never stored"))
+}
+
+/// The token table, read from disk once. Same retry rule as [`engine`].
+fn vocab() -> Result<&'static Vocab> {
+    static VOCAB: OnceLock<Vocab> = OnceLock::new();
+    if let Some(vocab) = VOCAB.get() {
+        return Ok(vocab);
+    }
+    let loaded = Vocab::from_path(&vocab_path()?).context("loading the vocab")?;
+    let _ = VOCAB.set(loaded);
+    VOCAB
+        .get()
+        .ok_or_else(|| anyhow!("the vocab was never stored"))
 }
 
 /// The three sessions, loaded once per call.

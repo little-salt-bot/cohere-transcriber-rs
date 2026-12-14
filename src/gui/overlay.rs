@@ -44,7 +44,6 @@ mod tray {
         ToggleOverlay,
         Settings,
         Permissions,
-        Quit,
     }
 }
 
@@ -183,6 +182,9 @@ pub struct Overlay {
     window_visible: bool,
     overlay_hint: String,
     toggle_hint: String,
+    /// Last time a frame logged that the loop is running, so a silent stall shows
+    /// up in `tray.log` instead of nowhere.
+    last_beat: Instant,
 }
 
 impl Overlay {
@@ -235,6 +237,7 @@ impl Overlay {
             window_visible: true,
             overlay_hint: String::new(),
             toggle_hint: String::new(),
+            last_beat: Instant::now(),
         }
     }
 
@@ -442,17 +445,6 @@ impl Overlay {
                     // "Check Permissions..." is the same menu item as "Settings...".
                     self.open_settings = Some("permissions".to_string());
                 }
-                tray::TrayEvent::Quit => {
-                    // Ask the tray thread to take the icon down, then give it one
-                    // tick to do so. `process::exit` skips destructors, so without
-                    // this wait the icon outlives the process and Windows keeps
-                    // showing it until Explorer re-reads its cache.
-                    if let Some(cmd) = &self.tray_cmd {
-                        let _ = cmd.send(tray::TrayCommand::Shutdown);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(120));
-                    std::process::exit(0);
-                }
             }
         }
     }
@@ -543,6 +535,18 @@ impl Default for Overlay {
     }
 }
 
+impl Drop for Overlay {
+    /// Take the tray icon down on a normal window close. `process::exit` skips
+    /// destructors, so this is the last chance; without it Windows keeps showing a
+    /// ghost icon until Explorer re-reads its cache.
+    fn drop(&mut self) {
+        if let Some(cmd) = &self.tray_cmd {
+            let _ = cmd.send(tray::TrayCommand::Shutdown);
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+}
+
 impl eframe::App for Overlay {
     /// A transparent window: the card draws its own background.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -568,10 +572,30 @@ impl eframe::App for Overlay {
         self.handle_tray();
         self.pump_session();
 
-        // Hiding the window is the only visibility change, and egui only applies it
-        // through the viewport, so mirror the flag every frame. egui drops a command
-        // that matches the current state, so this is not a per-frame window operation.
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.window_visible));
+        // One line every five seconds. If the window ever stops drawing again, the
+        // log goes quiet and says so, instead of the app just seeming dead.
+        #[cfg(feature = "tray")]
+        if self.last_beat.elapsed() >= Duration::from_secs(5) {
+            tray::trace_app(&format!(
+                "ui: alive, overlay visible={}",
+                self.window_visible
+            ));
+            self.last_beat = Instant::now();
+        }
+
+        // Hiding the window is the only visibility change.
+        //
+        // It is done by making the window see-through and click-through, never by
+        // asking the OS to hide it. A hidden window stops receiving paint messages
+        // on Windows, this frame is where the tray clicks, the global hotkeys and
+        // the control channel are all handled, and the loop then never runs again:
+        // the app stayed alive but deaf, the tray could not wake it, and there was
+        // no way back. The window is undecorated, transparent and kept out of the
+        // taskbar, so an unpainted window looks exactly like a hidden one.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
+            !self.window_visible,
+        ));
 
         // Tell the tray what to show. Cheap when nothing changed.
         self.sync_tray();
@@ -617,6 +641,11 @@ impl eframe::App for Overlay {
                     .args(["settings", "--tab", &tab])
                     .spawn();
             }
+        }
+
+        // An unpainted transparent window looks exactly like a hidden one.
+        if !self.window_visible {
+            return;
         }
 
         // The card fills the window. Drag anywhere on it to move the overlay, and

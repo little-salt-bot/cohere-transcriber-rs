@@ -95,7 +95,6 @@ pub enum TrayEvent {
     ToggleOverlay,
     Settings,
     Permissions,
-    Quit,
 }
 
 // ---------------------------------------------------------------------------
@@ -474,6 +473,16 @@ fn pump_windows_messages() {
     }
 }
 
+/// Take the icon down and leave the process, from the tray thread.
+///
+/// `process::exit` skips destructors, so the icon is hidden first; otherwise Windows
+/// keeps showing a ghost icon until Explorer re-reads its cache.
+fn quit_now(tray: &TrayIcon) -> ! {
+    trace("menu: quit");
+    let _ = tray.set_visible(false);
+    std::process::exit(0)
+}
+
 fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: impl Fn(String)) {
     // GTK owns the AppIndicator, so it has to be initialised on this thread before
     // any tray call. Every later GTK touch stays on this thread too.
@@ -563,7 +572,9 @@ fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: imp
                 OVERLAY_ID => Some(TrayEvent::ToggleOverlay),
                 SETTINGS_ID => Some(TrayEvent::Settings),
                 PERMISSIONS_ID => Some(TrayEvent::Permissions),
-                QUIT_ID => Some(TrayEvent::Quit),
+                // Quit runs here, never in the window: closing the app must not
+                // depend on a window that may not be repainting.
+                QUIT_ID => quit_now(&tray),
                 // The status row is disabled, so it cannot be picked.
                 _ => None,
             };
