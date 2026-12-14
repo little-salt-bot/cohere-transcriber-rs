@@ -726,8 +726,11 @@ impl eframe::App for Overlay {
 
         // The card fills the window. Drag anywhere on it to move the overlay, and
         // remember where it landed, like `position_changed` does in Python.
+        // The slider on the Audio tab scales the card's own alpha. The window is
+        // already transparent, so this is the only opacity the card has.
+        let alpha = (240.0 * self.settings.overlay_opacity as f32).clamp(0.0, 240.0) as u8;
         let card = egui::Frame::none()
-            .fill(egui::Color32::from_rgba_unmultiplied(17, 20, 28, 240))
+            .fill(egui::Color32::from_rgba_unmultiplied(17, 20, 28, alpha))
             .stroke(egui::Stroke::new(
                 1.0_f32,
                 egui::Color32::from_rgba_unmultiplied(92, 108, 140, 120),
@@ -747,11 +750,33 @@ impl eframe::App for Overlay {
                     self.header(ui);
                     if !self.transcript.is_empty() {
                         ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new(&self.transcript)
-                                .size(14.0)
-                                .color(egui::Color32::from_rgb(0xF8, 0xFA, 0xFC)),
-                        );
+                        ui.horizontal(|ui| {
+                            // Copy sits on the right, so the words keep the full width.
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                if ui
+                                    .small_button("Copy")
+                                    .on_hover_text("Copy the transcript")
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(self.transcript.clone());
+                                }
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::TOP),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&self.transcript)
+                                                    .size(14.0)
+                                                    .color(egui::Color32::from_rgb(
+                                                        0xF8, 0xFA, 0xFC,
+                                                    )),
+                                            )
+                                            .wrap(),
+                                        );
+                                    },
+                                );
+                            });
+                        });
                     }
                     if !self.override_badge.is_empty() {
                         badge(

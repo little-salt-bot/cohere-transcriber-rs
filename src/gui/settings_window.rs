@@ -801,17 +801,6 @@ impl SettingsApp {
         ui.add_space(8.0);
 
         ui.group(|ui| {
-            ui.label(egui::RichText::new("Application Shortcut").strong());
-            pending(
-                ui,
-                "Create Shortcut",
-                "Needs a launcher writer per OS. The Python app has launcher.py; not ported yet.",
-            );
-        });
-
-        ui.add_space(8.0);
-
-        ui.group(|ui| {
             ui.label(egui::RichText::new("Updates").strong());
             ui.horizontal(|ui| {
                 muted(
