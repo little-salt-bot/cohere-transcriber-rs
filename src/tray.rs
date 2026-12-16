@@ -407,6 +407,13 @@ pub fn spawn(
 ) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
+        // AppKit and muda refuse a menu item off the main thread. The overlay
+        // runs its frames on the main thread; a unit test does not. Skip the
+        // tray instead of letting muda panic.
+        if objc2::MainThreadMarker::new().is_none() {
+            on_error("tray is only available on the main thread".to_string());
+            return Ok(());
+        }
         let state = TrayState::new(commands, events, &on_error);
         MAIN_TRAY.with(|cell| {
             *cell.borrow_mut() = state;
