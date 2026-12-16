@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// Display name and the `.app` directory name.
 pub const APP_BUNDLE: &str = "Cohere Transcriber.app";
 const EXECUTABLE: &str = "transcriber";
-const BUNDLE_ID: &str = "com.nacly.cohere-transcriber";
+const BUNDLE_ID: &str = "com.littlesalt.transcriber";
 const MINIMUM_MACOS: &str = "13.4";
 
 /// The Info.plist for the bundle. `LSUIElement` hides the Dock icon and keeps
