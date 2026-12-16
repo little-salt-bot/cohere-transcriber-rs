@@ -309,7 +309,7 @@ fn macos_mic_status() -> (PermissionStatus, String) {
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
     // CoreAudio returns silent buffers when TCC denies capture, so a successful
     // read does not prove access. Ask TCC for the real authorization state.
-    let Some(media) = AVMediaTypeAudio else {
+    let Some(media) = (unsafe { AVMediaTypeAudio }) else {
         return (
             PermissionStatus::Unknown,
             "AVFoundation did not report an audio media type.".to_string(),
@@ -344,7 +344,7 @@ fn macos_mic_status() -> (PermissionStatus, String) {
 fn macos_request_microphone_access() {
     use block2::RcBlock;
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
-    let Some(media) = AVMediaTypeAudio else {
+    let Some(media) = (unsafe { AVMediaTypeAudio }) else {
         return;
     };
     let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) };
@@ -352,7 +352,7 @@ fn macos_request_microphone_access() {
         return;
     }
     let (sender, receiver) = mpsc::channel();
-    let handler = RcBlock::new(move |granted: bool| {
+    let handler: RcBlock<dyn Fn(bool)> = RcBlock::new(move |granted: bool| {
         let _ = sender.send(granted);
     });
     unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &handler) };
