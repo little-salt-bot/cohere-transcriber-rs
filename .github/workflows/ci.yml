@@ -20,7 +20,10 @@ jobs:
         # ubuntu-24.04 is pinned, not ubuntu-latest: the prebuilt ONNX Runtime needs
         # GLIBCXX 3.4.31 (GCC 13), and a runner migration would silently change the
         # glibc/GLIBCXX floor of the published binary.
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # macOS uses the Intel runner because the arm64 hosted pool is starved
+        # (jobs sit queued and fail with "not acquired by Runner"). The arm64
+        # binary is cross-compiled from the Intel runner.
+        os: [ubuntu-24.04, windows-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
 
@@ -71,6 +74,13 @@ jobs:
       # box never needs GTK, but the shipped binary has it.
       - name: Build release
         run: cargo build --release --features tray
+
+      # The shipped macOS app is arm64, built on the Intel runner.
+      - name: Build macOS arm64
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --release --features tray --target aarch64-apple-darwin
 
       # The shipped Windows exe is windowed (no console), so anything it prints goes
       # nowhere. The debug build keeps the console, so the checks that read output run
@@ -156,12 +166,15 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          ./target/release/transcriber bundle dist-macos
+          ./target/release/transcriber bundle dist-macos --exe target/aarch64-apple-darwin/release/transcriber
           app="dist-macos/Cohere Transcriber.app"
           plutil -lint "$app/Contents/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist")" = "true"
-          "$app/Contents/MacOS/transcriber" --version
-          "$app/Contents/MacOS/transcriber" show > /dev/null
+          # The runner is Intel, so check the bundled binary's architecture
+          # instead of executing it. The native build runs the CLI smoke check.
+          lipo -archs "$app/Contents/MacOS/transcriber" | grep -qw arm64
+          ./target/release/transcriber --version
+          ./target/release/transcriber show > /dev/null
           # Apple Silicon refuses an unsigned bundle and Gatekeeper calls a
           # quarantined unsigned one "damaged". An ad-hoc signature fixes it.
           codesign --force --deep --sign - "$app"

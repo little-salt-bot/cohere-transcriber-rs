@@ -106,11 +106,14 @@ enum Command {
     /// installing; `transcribe` also does it on demand.
     Models,
     /// (macOS) Write a `Cohere Transcriber.app` bundle into a directory, holding
-    /// this executable and an Info.plist that hides the Dock icon.
+    /// an executable and an Info.plist that hides the Dock icon.
     #[cfg(target_os = "macos")]
     Bundle {
         /// Directory that will hold the new `.app` bundle.
         dir: PathBuf,
+        /// Executable to bundle. Defaults to the running one.
+        #[arg(long)]
+        exe: Option<PathBuf>,
     },
 }
 
@@ -424,13 +427,13 @@ fn main() -> Result<()> {
             print!("{}", cohere_transcriber_rs::models::report(&dir)?);
         }
         #[cfg(target_os = "macos")]
-        Some(Command::Bundle { dir }) => {
+        Some(Command::Bundle { dir, exe }) => {
+            let exe = match exe {
+                Some(path) => path,
+                None => std::env::current_exe()?,
+            };
             let app = dir.join(cohere_transcriber_rs::bundle::APP_BUNDLE);
-            cohere_transcriber_rs::bundle::write_app_bundle(
-                &std::env::current_exe()?,
-                &app,
-                env!("CARGO_PKG_VERSION"),
-            )?;
+            cohere_transcriber_rs::bundle::write_app_bundle(&exe, &app, env!("CARGO_PKG_VERSION"))?;
             println!("{}", app.display());
         }
     }
