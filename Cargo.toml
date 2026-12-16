@@ -1,6 +1,6 @@
 [package]
 name = "cohere-transcriber-rs"
-version = "0.9.9"
+version = "0.9.10"
 edition = "2021"
 license = "MIT"
 description = "Cohere Transcribe desktop dictation in Rust: push-to-talk, on-device inference, text replacement, cross-platform binaries"
@@ -126,3 +126,13 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 opt-level = 3
 lto = "thin"
 strip = true
+
+# Same optimization level, but with debug symbols kept. A macOS crash report
+# names the crashing function only when the binary carries symbols; the release
+# build strips them, so it reports raw addresses. Shipped as a separate artifact
+# for debugging, and faster to build because it skips LTO.
+[profile.release-debug]
+inherits = "release"
+lto = false
+strip = false
+debug = 2

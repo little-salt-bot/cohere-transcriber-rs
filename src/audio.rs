@@ -246,9 +246,14 @@ fn open_stream(
     let host = cpal::default_host();
     let device = find_device(&host, device_name)?;
     let (config, format, native_rate, channels) = pick_config(&device)?;
+    crate::diag::note(
+        "audio",
+        format!("stream open: rate={native_rate} channels={channels} format={format:?}"),
+    );
 
     let error_events = events.clone();
     let on_error = move |error: cpal::StreamError| {
+        crate::diag::note("audio", format!("stream error: {error}"));
         let _ = error_events.send(AudioEvent::Error(format!(
             "microphone stream error: {error}"
         )));

@@ -10,6 +10,7 @@
 
 use crate::audio::{AudioEvent, Recorder, TARGET_SAMPLE_RATE};
 use crate::config::Settings;
+use crate::diag;
 use crate::replace::Replacer;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -118,9 +119,14 @@ impl DictationSession {
         };
 
         if let Err(error) = recorder.start(&self.settings.microphone_name) {
+            diag::note("session", format!("start failed: {error:#}"));
             self.fail(format!("{error:#}"));
             return;
         }
+        diag::note(
+            "session",
+            format!("listening: microphone={:?}", self.settings.microphone_name),
+        );
         self.set_state(SessionState::Listening, "Recording");
     }
 
@@ -136,7 +142,17 @@ impl DictationSession {
         let samples = recorder.take();
         drop(recorder);
 
+        diag::note(
+            "session",
+            format!(
+                "stop: {} samples ({:.2}s)",
+                samples.len(),
+                samples.len() as f32 / TARGET_SAMPLE_RATE as f32
+            ),
+        );
+
         if too_short(&samples) {
+            diag::note("session", "clip below the minimum length; skipped");
             self.set_state(SessionState::Idle, "No speech captured");
             return;
         }
@@ -149,7 +165,17 @@ impl DictationSession {
         std::thread::Builder::new()
             .name("transcriber-finalize".to_string())
             .spawn(move || {
+                let started = std::time::Instant::now();
+                diag::note("session", "transcribe worker started");
                 let outcome = crate::asr::transcribe_samples(&samples, &settings);
+                diag::note(
+                    "session",
+                    format!(
+                        "transcribe finished in {:.2}s, ok={}",
+                        started.elapsed().as_secs_f32(),
+                        outcome.is_ok()
+                    ),
+                );
                 match outcome {
                     Ok(raw) => {
                         // Python's pipeline order is audio -> ASR -> AI cleanup ->
@@ -174,7 +200,7 @@ impl DictationSession {
                         }
 
                         let result = Replacer::new(&rules).apply(&text);
-                        let overrides = result
+                        let overrides: Vec<(String, String)> = result
                             .applied
                             .iter()
                             .map(|applied| {
@@ -182,6 +208,15 @@ impl DictationSession {
                             })
                             .collect();
                         let typed = result.text.clone();
+                        diag::note(
+                            "session",
+                            format!(
+                                "transcript: {} chars, {} overrides, ai_cleaned={}",
+                                typed.chars().count(),
+                                overrides.len(),
+                                ai_cleaned
+                            ),
+                        );
                         let _ = sender.send(SessionEvent::Transcript {
                             text: result.text,
                             overrides,
@@ -203,6 +238,7 @@ impl DictationSession {
                             .send(SessionEvent::State(SessionState::Idle, "Done".to_string()));
                     }
                     Err(error) => {
+                        diag::note("session", format!("transcription failed: {error:#}"));
                         let _ = sender.send(SessionEvent::Error(format!(
                             "Transcription failed: {error:#}"
                         )));

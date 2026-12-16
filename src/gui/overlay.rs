@@ -621,6 +621,7 @@ impl Overlay {
         self.warming = true;
         let (sender, receiver) = channel();
         self.warm_rx = Some(receiver);
+        cohere_transcriber_rs::diag::note("warmup", "started on a worker thread");
         let spawned = std::thread::Builder::new()
             .name("transcriber-warmup".to_string())
             .spawn(move || {
@@ -628,6 +629,13 @@ impl Overlay {
                 // a window to show it in.
                 let outcome =
                     cohere_transcriber_rs::asr::warm().map_err(|error| format!("{error:#}"));
+                cohere_transcriber_rs::diag::note(
+                    "warmup",
+                    match &outcome {
+                        Ok(()) => "finished: model loaded".to_string(),
+                        Err(error) => format!("failed: {error}"),
+                    },
+                );
                 if outcome.is_ok() {
                     #[cfg(feature = "tray")]
                     tray::trace_app("model: loaded in the background");

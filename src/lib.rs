@@ -10,6 +10,7 @@
 pub mod batch;
 pub mod bundle;
 pub mod config;
+pub mod diag;
 pub mod models;
 pub mod postprocess;
 pub mod prompt;

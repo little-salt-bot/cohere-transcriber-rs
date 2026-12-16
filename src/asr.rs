@@ -72,6 +72,14 @@ pub fn transcribe_samples(audio: &[f32], settings: &Settings) -> Result<String> 
         bail!("no samples to transcribe");
     }
     let cuts = crate::batch::plan_cuts(audio, crate::batch::CHUNK_SECONDS);
+    crate::diag::note(
+        "asr",
+        format!(
+            "samples: {:.2}s in {} chunk(s)",
+            audio.len() as f32 / 16_000.0,
+            cuts.len()
+        ),
+    );
     let mut model = Transcriber::new(settings)?;
     if cuts.len() <= 1 {
         return model.transcribe(audio);
@@ -188,17 +196,27 @@ impl Engine {
     /// setting a single environment variable.
     fn load() -> Result<Engine> {
         let dir = crate::models::model_dir();
+        crate::diag::note("asr", format!("engine load start: {}", dir.display()));
+        let load_started = Instant::now();
         crate::models::ensure(&dir, true)?;
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
         let env = environment()?;
 
-        Ok(Engine {
+        let engine = Engine {
             features: open(env, &graph(&dir, FEATURES_GRAPH)?, threads)?,
             encoder: open(env, &graph(&dir, ENCODER_GRAPH)?, threads)?,
             decoder: open(env, &graph(&dir, DECODER_GRAPH)?, threads)?,
-        })
+        };
+        crate::diag::note(
+            "asr",
+            format!(
+                "engine load done in {:.2}s, threads={threads}",
+                load_started.elapsed().as_secs_f32()
+            ),
+        );
+        Ok(engine)
     }
 
     /// Run the prompt through all three graphs and return the generated token ids.
@@ -359,11 +377,25 @@ struct Timings {
 
 impl Timings {
     fn report(&self, audio: &[f32]) {
+        let total = self.features + self.encoder + self.decoder;
+        let seconds = audio.len() as f32 / wav::SAMPLE_RATE as f32;
+        // The log file always gets the summary: a crash on the next chunk has no
+        // console, and these numbers are what say whether the last pass was slow.
+        crate::diag::note(
+            "asr",
+            format!(
+                "chunk {:.2}s: features {:.2}s encoder {:.2}s decoder {:.2}s ({} steps), total {:.2}s",
+                seconds,
+                self.features.as_secs_f32(),
+                self.encoder.as_secs_f32(),
+                self.decoder.as_secs_f32(),
+                self.steps,
+                total.as_secs_f32()
+            ),
+        );
         if std::env::var_os("TRANSCRIBER_TIMINGS").is_none() {
             return;
         }
-        let total = self.features + self.encoder + self.decoder;
-        let seconds = audio.len() as f32 / wav::SAMPLE_RATE as f32;
         eprintln!(
             "features {:5.2}s\nencoder  {:5.2}s\ndecoder  {:5.2}s ({} steps)\ntotal    {:5.2}s  {:.2}x real time, {:.2}s audio",
             self.features.as_secs_f32(),

@@ -208,6 +208,20 @@ characters in about 40 s, and a 14.5-minute recording is 29 chunks.
 | `cargo build` fails on `alsa-sys` | missing ALSA headers (Linux) | `sudo apt install pkg-config libasound2-dev` |
 | `unrecognized subcommand` | old binary | `cargo install --path .` |
 
+When the app crashes or a dictation gives the wrong text, save a diagnostics file
+and send it with the report. Settings -> Permissions -> **Save Diagnostics…**, or
+from a terminal:
+
+```bash
+transcriber logs --save            # writes transcriber-diagnostics-<stamp>.txt to the Desktop
+transcriber logs                   # prints the same report to stdout
+```
+
+The report holds the version, the model files, the recent log, and the newest
+macOS crash report. It never holds the API key. The macOS release named
+`transcriber-macos-arm64-debug.zip` carries debug symbols, so its crash reports
+name the crashing function.
+
 ## Development
 
 ```bash

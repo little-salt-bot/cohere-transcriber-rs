@@ -203,6 +203,32 @@ jobs:
           ditto -c -k --keepParent "$app" "${{ steps.bin.outputs.asset }}"
           unzip -l "${{ steps.bin.outputs.asset }}"
 
+      # Same app, built with debug symbols. A macOS crash report names the
+      # crashing function only when the binary carries symbols, so this is the
+      # build to install when the app crashes and the log alone is not enough.
+      - name: Bundle macOS debug app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cargo build --profile release-debug --features tray --target aarch64-apple-darwin
+          ./target/debug/transcriber bundle dist-macos-debug \
+            --exe target/aarch64-apple-darwin/release-debug/transcriber
+          app="dist-macos-debug/Cohere Transcriber.app"
+          plutil -lint "$app/Contents/Info.plist"
+          lipo -archs "$app/Contents/MacOS/transcriber" | grep -qw arm64
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --keepParent "$app" transcriber-macos-arm64-debug.zip
+          unzip -l transcriber-macos-arm64-debug.zip
+
+      - name: Upload macOS debug app
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.os }}-debug
+          path: transcriber-macos-arm64-debug.zip
+          if-no-files-found: error
+
       - name: Rename for release
         if: runner.os == 'Linux'
         shell: bash

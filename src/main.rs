@@ -102,6 +102,16 @@ enum Command {
     /// Control commands that clash with a launch command name.
     #[command(subcommand)]
     Ctl(CtlCommand),
+    /// Print or save the diagnostic report: environment, settings, log, and the
+    /// newest system crash report. Send the saved file with a bug report.
+    Logs {
+        /// Write the report to a file instead of printing it.
+        #[arg(long)]
+        save: bool,
+        /// Where `--save` writes. Defaults to a timestamped file on the Desktop.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Download the model graphs and report what is present. Run this once after
     /// installing; `transcribe` also does it on demand.
     Models,
@@ -154,11 +164,13 @@ fn hand_over_to_running_copy() -> Result<cohere_transcriber_rs::ipc::InstanceLoc
 }
 
 /// A windowed build has no console, so a panic would otherwise be silent: the
-/// window never appears and nothing says why. Leave the message on disk instead.
+/// window never appears and nothing says why. Leave the message on disk instead,
+/// with a backtrace and a line in the main log so it lands in a saved report.
 fn log_panics_to(path: PathBuf) {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
+        cohere_transcriber_rs::diag::note("panic", format!("{info}"));
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -168,7 +180,12 @@ fn log_panics_to(path: PathBuf) {
             .open(&path)
         {
             use std::io::Write;
-            let _ = writeln!(file, "{info}");
+            let _ = writeln!(
+                file,
+                "{} panic: {info}",
+                cohere_transcriber_rs::diag::stamp()
+            );
+            let _ = writeln!(file, "{}", std::backtrace::Backtrace::force_capture());
         }
     }));
 }
@@ -420,6 +437,16 @@ fn main() -> Result<()> {
                 CtlCommand::Show => cohere_transcriber_rs::ipc::Command::Show,
             };
             control(command)?;
+        }
+        Some(Command::Logs { save, out }) => {
+            use cohere_transcriber_rs::diag;
+            if !save {
+                print!("{}", diag::report());
+            } else {
+                let path = out.unwrap_or_else(diag::default_report_path);
+                let written = diag::write_report(&path)?;
+                println!("{}", written.display());
+            }
         }
         Some(Command::Models) => {
             let dir = cohere_transcriber_rs::models::model_dir();

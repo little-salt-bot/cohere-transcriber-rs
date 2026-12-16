@@ -1546,6 +1546,41 @@ impl SettingsApp {
                 ui.spinner();
             }
         });
+
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.label(egui::RichText::new("Diagnostics").strong());
+            muted(
+                ui,
+                "Save one text file with the version, the model files, the recent log, \
+                 and the newest macOS crash report. Send it with a bug report.",
+            );
+            if ui.button("Save Diagnostics…").clicked() {
+                self.save_diagnostics();
+            }
+        });
+    }
+
+    /// Write the diagnostics report where the user chooses, or the default path.
+    fn save_diagnostics(&mut self) {
+        let default = cohere_transcriber_rs::diag::default_report_path();
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Text", &["txt"])
+            .set_file_name(cohere_transcriber_rs::diag::default_report_name());
+        if let Some(dir) = default.parent().filter(|dir| dir.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        match cohere_transcriber_rs::diag::write_report(&path) {
+            Ok(written) => {
+                self.status = format!("Diagnostics saved to {}", written.display());
+            }
+            Err(error) => {
+                self.status = format!("Could not save the diagnostics: {error:#}");
+            }
+        }
     }
 
     /// Run `check_permissions` (or the requesting variant) off the UI thread.
