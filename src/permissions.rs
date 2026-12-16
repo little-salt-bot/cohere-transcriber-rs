@@ -343,6 +343,7 @@ fn macos_mic_status() -> (PermissionStatus, String) {
 #[cfg(target_os = "macos")]
 fn macos_request_microphone_access() {
     use block2::RcBlock;
+    use objc2::runtime::Bool;
     use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
     let Some(media) = (unsafe { AVMediaTypeAudio }) else {
         return;
@@ -352,10 +353,12 @@ fn macos_request_microphone_access() {
         return;
     }
     let (sender, receiver) = mpsc::channel();
-    let handler: RcBlock<dyn Fn(bool)> = RcBlock::new(move |granted: bool| {
-        let _ = sender.send(granted);
+    let handler: RcBlock<dyn Fn(Bool)> = RcBlock::new(move |granted: Bool| {
+        let _ = sender.send(granted.as_bool());
     });
-    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &handler) };
+    unsafe {
+        AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &handler);
+    }
     let _ = receiver.recv_timeout(Duration::from_secs(30));
 }
 
