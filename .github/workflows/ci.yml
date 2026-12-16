@@ -162,6 +162,10 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist")" = "true"
           "$app/Contents/MacOS/transcriber" --version
           "$app/Contents/MacOS/transcriber" show > /dev/null
+          # Apple Silicon refuses an unsigned bundle and Gatekeeper calls a
+          # quarantined unsigned one "damaged". An ad-hoc signature fixes it.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
           ditto -c -k --keepParent "$app" "${{ steps.bin.outputs.asset }}"
           unzip -l "${{ steps.bin.outputs.asset }}"
 
