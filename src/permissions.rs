@@ -23,9 +23,12 @@ use std::time::Duration;
 
 // cpal's device and stream methods live behind traits, so all three have to be in
 // scope for `default_input_device`, `build_input_stream`, and `play` to resolve.
+// macOS answers from AVFoundation and never opens an input stream to check.
+#[cfg(not(target_os = "macos"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 /// How long to wait for the first audio block before calling it a failure.
+#[cfg(not(target_os = "macos"))]
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +91,7 @@ fn platform_name() -> &'static str {
 // ---------------------------------------------------------------------------
 
 /// Result of trying to capture one block: whether it worked, and why not.
+#[cfg(not(target_os = "macos"))]
 struct Probe {
     ok: bool,
     detail: String,
@@ -95,9 +99,9 @@ struct Probe {
 
 /// Open the default input, read one block, and close it.
 ///
-/// The read matters. On macOS, TCC only registers a microphone request when a
-/// CoreAudio stream is *read from*; on PipeWire a paused stream can open happily
-/// while every buffer comes back empty.
+/// The read matters. On Linux PipeWire a paused stream can open happily while
+/// every buffer comes back empty. macOS reads its permission from TCC instead.
+#[cfg(not(target_os = "macos"))]
 fn probe_input() -> Probe {
     let host = cpal::default_host();
     let Some(device) = host.default_input_device() else {
@@ -179,6 +183,7 @@ fn probe_input() -> Probe {
 
 /// Build a probe stream for one concrete sample type. The first callback block is
 /// all that matters; it reports on `tx` and the caller drops the stream.
+#[cfg(not(target_os = "macos"))]
 fn build_probe<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -410,7 +415,7 @@ pub fn request_microphone_permission() -> PermissionReport {
     #[cfg(target_os = "macos")]
     {
         macos_request_microphone_access();
-        return check_permissions();
+        check_permissions()
     }
     #[cfg(not(target_os = "macos"))]
     {
