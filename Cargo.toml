@@ -1,6 +1,6 @@
 [package]
 name = "cohere-transcriber-rs"
-version = "0.9.7"
+version = "0.9.8"
 edition = "2021"
 license = "MIT"
 description = "Cohere Transcribe desktop dictation in Rust: push-to-talk, on-device inference, text replacement, cross-platform binaries"
@@ -21,6 +21,15 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSRunningApplication",
     "NSResponder",
 ] }
+# Read the real microphone permission state. CoreAudio returns silent buffers
+# when TCC denies capture, so a successful read does not mean access.
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "AVCaptureDevice",
+    "AVMediaFormat",
+    "block2",
+] }
+block2 = "0.6"
 
 [features]
 # `onnx` pulls ONNX Runtime (a native library fetched at build time). The logic

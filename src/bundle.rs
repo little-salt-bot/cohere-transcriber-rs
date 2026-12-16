@@ -42,6 +42,8 @@ pub fn info_plist(version: &str) -> String {
     <string>{MINIMUM_MACOS}</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Cohere Transcriber records your voice for dictation.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

@@ -306,24 +306,57 @@ fn macos_accessibility_status() -> PermissionStatus {
 
 #[cfg(target_os = "macos")]
 fn macos_mic_status() -> (PermissionStatus, String) {
-    // There is no C entry point for AVCaptureDevice's authorization status, and
-    // linking AVFoundation means objc2. The read probe gives the same answer: it
-    // succeeds when TCC allows capture and fails when it does not, and reading is
-    // also what makes macOS show its prompt.
-    let probe = probe_input();
-    if probe.ok {
-        (PermissionStatus::Granted, probe.detail)
+    use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
+    // CoreAudio returns silent buffers when TCC denies capture, so a successful
+    // read does not prove access. Ask TCC for the real authorization state.
+    let Some(media) = AVMediaTypeAudio else {
+        return (
+            PermissionStatus::Unknown,
+            "AVFoundation did not report an audio media type.".to_string(),
+        );
+    };
+    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) };
+    if status == AVAuthorizationStatus::Authorized {
+        (
+            PermissionStatus::Granted,
+            "Microphone access is granted.".to_string(),
+        )
+    } else if status == AVAuthorizationStatus::NotDetermined {
+        (
+            PermissionStatus::NotDetermined,
+            "macOS has not asked for microphone access yet — press 'Request Microphone \
+             Access' and allow it."
+                .to_string(),
+        )
     } else {
         (
             PermissionStatus::Denied,
-            format!(
-                "{} If this is the first run, macOS may not have asked yet — press 'Request \
-                 Microphone Access', then allow it in System Settings -> Privacy & Security -> \
-                 Microphone.",
-                probe.detail
-            ),
+            "Microphone access is denied. Turn it on in System Settings -> Privacy & \
+             Security -> Microphone."
+                .to_string(),
         )
     }
+}
+
+/// Show the system microphone prompt when TCC has not asked yet, and wait for
+/// the answer. A denied or already-answered status returns at once.
+#[cfg(target_os = "macos")]
+fn macos_request_microphone_access() {
+    use block2::RcBlock;
+    use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
+    let Some(media) = AVMediaTypeAudio else {
+        return;
+    };
+    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) };
+    if status != AVAuthorizationStatus::NotDetermined {
+        return;
+    }
+    let (sender, receiver) = mpsc::channel();
+    let handler = RcBlock::new(move |granted: bool| {
+        let _ = sender.send(granted);
+    });
+    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &handler) };
+    let _ = receiver.recv_timeout(Duration::from_secs(30));
 }
 
 // ---------------------------------------------------------------------------
@@ -367,21 +400,28 @@ pub fn check_permissions() -> PermissionReport {
 
 /// Ask the OS for microphone access.
 ///
-/// There is no separate "request" call here: the probe *is* the request. Reading from
-/// an input stream is what makes macOS and Windows present the consent dialog, and on
-/// Linux there is nothing to ask. Running the probe again after the user has answered
-/// reports the new state.
+/// macOS asks TCC directly and waits for the answer. On Windows and Linux the probe
+/// *is* the request: reading from an input stream presents the consent dialog. Running
+/// the check again after the user has answered reports the new state.
 pub fn request_microphone_permission() -> PermissionReport {
-    let mut report = check_permissions();
-    if !report.microphone.is_granted() {
-        // One more read, so a prompt that was answered in the last moment is seen.
-        let probe = probe_input();
-        if probe.ok {
-            report.microphone = PermissionStatus::Granted;
-            report.detail = probe.detail;
-        }
+    #[cfg(target_os = "macos")]
+    {
+        macos_request_microphone_access();
+        return check_permissions();
     }
-    report
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut report = check_permissions();
+        if !report.microphone.is_granted() {
+            // One more read, so a prompt that was answered in the last moment is seen.
+            let probe = probe_input();
+            if probe.ok {
+                report.microphone = PermissionStatus::Granted;
+                report.detail = probe.detail;
+            }
+        }
+        report
+    }
 }
 
 /// macOS only. There is no prompt to trigger from here, so this re-reads the state
