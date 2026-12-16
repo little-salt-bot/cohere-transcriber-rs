@@ -210,6 +210,18 @@ fn main() -> Result<()> {
         Some(Command::Settings { tab }) => {
             #[cfg(feature = "gui")]
             {
+                // One settings window per user: each click used to spawn another
+                // process and another window. The lock is held until the window
+                // closes, so a second launch exits instead of stacking windows.
+                let lock_path = cohere_transcriber_rs::config::config_dir().join("settings.lock");
+                let _settings_lock =
+                    match cohere_transcriber_rs::ipc::InstanceLock::acquire(&lock_path)? {
+                        Some(lock) => lock,
+                        None => {
+                            println!("Settings is already open.");
+                            return Ok(());
+                        }
+                    };
                 let tab = match tab {
                     Some(raw) => match gui::settings_window::parse_tab_arg(&raw) {
                         Some(tab) => tab,
