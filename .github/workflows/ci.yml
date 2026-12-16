@@ -52,7 +52,11 @@ jobs:
       # and then fails outright.
       - name: macOS deployment target
         if: runner.os == 'macOS'
-        run: echo "MACOSX_DEPLOYMENT_TARGET=13.4" >> "$GITHUB_ENV"
+        run: |
+          echo "MACOSX_DEPLOYMENT_TARGET=13.4" >> "$GITHUB_ENV"
+          # ONNX Runtime ships no x86_64 macOS archive, so everything on macOS
+          # is checked and built for arm64.
+          rustup target add aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
@@ -61,18 +65,32 @@ jobs:
         run: cargo test --no-default-features
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            cargo clippy --target aarch64-apple-darwin --all-targets -- -D warnings
+          else
+            cargo clippy --all-targets -- -D warnings
+          fi
 
       # The tray is opt-in, so the default test run never compiles it. Its two
       # failure modes are both silent — the icon renders, appears, and then either
       # ignores every click (a thread that does not pump) or leaves ghosts behind —
       # so the icon renderer and the Windows message pump need their own run.
       - name: Test with the tray
-        run: cargo test --features tray
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # The host is Intel and ONNX Runtime has no Intel macOS archive.
+            cargo test --no-default-features --features audio,tray
+          else
+            cargo test --features tray
+          fi
 
       # Full build, the artifact a user downloads. `tray` is opt-in so a headless
       # box never needs GTK, but the shipped binary has it.
       - name: Build release
+        if: runner.os != 'macOS'
         run: cargo build --release --features tray
 
       # The shipped macOS app is arm64, built on the Intel runner.
@@ -89,6 +107,10 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo build --features tray
 
+      - name: Host build for the macOS smoke run
+        if: runner.os == 'macOS'
+        run: cargo build --no-default-features
+
       # A green build only proves the binary LINKS. Run it on every platform, so a
       # missing runtime dependency fails the job instead of a user's machine.
       # `--version` proves the process starts; `show` exercises the platform config
@@ -98,6 +120,7 @@ jobs:
         run: |
           bin=target/release/transcriber
           if [ "$RUNNER_OS" = "Windows" ]; then bin=target/debug/transcriber.exe; fi
+          if [ "$RUNNER_OS" = "macOS" ]; then bin=target/debug/transcriber; fi
           ./$bin --version
           ./$bin show
           echo "hello world" | ./$bin replace
@@ -166,15 +189,13 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          ./target/release/transcriber bundle dist-macos --exe target/aarch64-apple-darwin/release/transcriber
+          ./target/debug/transcriber bundle dist-macos --exe target/aarch64-apple-darwin/release/transcriber
           app="dist-macos/Cohere Transcriber.app"
           plutil -lint "$app/Contents/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist")" = "true"
           # The runner is Intel, so check the bundled binary's architecture
           # instead of executing it. The native build runs the CLI smoke check.
           lipo -archs "$app/Contents/MacOS/transcriber" | grep -qw arm64
-          ./target/release/transcriber --version
-          ./target/release/transcriber show > /dev/null
           # Apple Silicon refuses an unsigned bundle and Gatekeeper calls a
           # quarantined unsigned one "damaged". An ad-hoc signature fixes it.
           codesign --force --deep --sign - "$app"
