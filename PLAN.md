@@ -11,9 +11,9 @@ the difference is listed here with the reason.
 | --- | --- | --- | --- |
 | M0 | Logic surface: settings, replacements, prompt, vocab, WAV | `cargo test --no-default-features` green | **done** |
 | M1 | ONNX inference: features, encoder, cached decoder, greedy loop | transcript equals the Python reference on the FLEURS clip | **done** |
-| M2 | Microphone capture and the push-to-talk session state machine | a press records, a second press transcribes | **done**; the model is reloaded per transcription, so the first one after launch is slow |
+| M2 | Microphone capture and the push-to-talk session state machine | a press records, a second press transcribes | **done**; the model is loaded once and warmed at startup. A long recording is cut into 30 s chunks, as whole-file work already is |
 | M3 | Text injection into the focused window | text lands in a terminal on all three OSes | **done**; `transcriber type "..."` checks it without the GUI |
-| M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | **done** |
+| M4 | Overlay window, tray icon, settings GUI | the five settings tabs exist with the same fields | **done**; macOS uses a menu-bar status item and no Dock icon |
 | M4.5 | Whole-file transcription: WAV in, text file out | a 14.5-minute recording becomes one transcript, chunked | **done**; sixth tab, `batch.rs`. WAV only: no MP3 decoder |
 | M5 | Global hotkeys, IPC control, single instance | `transcriber toggle` drives the running GUI | **done** |
 | M6 | Postprocess chat pass | off by default; same fields as `PostProcessConfig` | **done**; the Test button is the only end-to-end check so far |
@@ -203,6 +203,35 @@ Server SKUs without the DirectML component will not load the model.
 
 Windows is now *executed* in CI, not just linked: `--version`, `show` (exercises the
 `%APPDATA%` config path) and `replace` (regex engine on stdin) all run.
+
+## macOS: menu bar only, and a real app bundle
+
+A bare binary has no Info.plist. Finder cannot open it from Applications, and
+macOS shows it in the Dock. The release is now `Cohere Transcriber.app`:
+`bundle.rs` writes `Contents/MacOS/transcriber` and an Info.plist with
+`LSUIElement` set. `transcriber bundle <dir>` builds it in CI and locally, and
+the Settings window has an **Add to Applications** button that writes the
+bundle under `/Applications` (falling back to `~/Applications`).
+
+The activation policy is also set at runtime in `gui::hide_dock_icon`, so a
+loose `transcriber` launched from a terminal has no Dock icon either.
+
+The status item needs the macOS main thread: `tray-icon` returns
+`Error::NotMainThread` from any other thread, which is why the tray never
+appeared on macOS. The tray state now lives in a thread-local on macOS and the
+overlay calls `tray::pump()` once per frame. Linux and Windows keep their own
+tray thread.
+
+## Startup and long dictations
+
+The startup warmup and a dictation that stops first used to load the same
+three graphs at the same time. `engine()` now serialises the load with a mutex,
+so the second caller waits instead of loading twice. The overlay shows the
+amber **Loading model...** state while the warmup runs.
+
+`transcribe_samples` now cuts audio at 30 s with `batch::plan_cuts` and joins
+the pieces. A long dictation previously reached the encoder as one tensor,
+which both mishears it and can exhaust memory in encoder attention.
 
 ## Ceilings worth naming
 

@@ -11,6 +11,17 @@ default-run = "transcriber"
 name = "transcriber"
 path = "src/main.rs"
 
+# Menu-bar-only app: the activation policy removes the Dock icon. Both crates
+# are already in the build graph through tray-icon.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSRunningApplication",
+    "NSResponder",
+] }
+
 [features]
 # `onnx` pulls ONNX Runtime (a native library fetched at build time). The logic
 # surface — config, replacements, prompting, wav handling — builds without it, so

@@ -814,6 +814,36 @@ impl SettingsApp {
                 );
             });
         });
+
+        // macOS has no installer: the button writes an .app bundle under
+        // /Applications so the overlay can be opened without a terminal.
+        #[cfg(target_os = "macos")]
+        {
+            ui.add_space(8.0);
+            ui.group(|ui| {
+                ui.label(egui::RichText::new("Application").strong());
+                ui.horizontal(|ui| {
+                    if ui.button("Add to Applications").clicked() {
+                        match cohere_transcriber_rs::bundle::install_for_current_exe() {
+                            Ok(path) => {
+                                self.status = format!(
+                                    "Added {} — open it from Spotlight or Launchpad",
+                                    path.display()
+                                );
+                            }
+                            Err(error) => {
+                                self.status = format!("Could not add the app: {error:#}");
+                            }
+                        }
+                    }
+                    muted(
+                        ui,
+                        "Copies a menu-bar launcher into /Applications (or ~/Applications) \
+                         so you can open it without the terminal.",
+                    );
+                });
+            });
+        }
     }
 
     // ---- Tab 2: Text Replacements -------------------------------------------
@@ -993,10 +1023,15 @@ impl SettingsApp {
             let display = result.text.replace('\n', "↵\n");
             ui.label(egui::RichText::new(display).monospace());
             ui.add_space(4.0);
-            let note = if result.applied.is_empty() {
-                "[No overrides matched]".to_string()
-            } else {
+            let note = if !result.applied.is_empty() {
                 format!("[{} override(s) applied]", result.applied.len())
+            } else if result.text != self.test_input {
+                // No rule fired, but the engine still normalized whitespace
+                // around a line break. Saying "no overrides matched" here
+                // reads as a bug when the preview text has already changed.
+                "[No override matched. Whitespace around line breaks was normalized.]".to_string()
+            } else {
+                "[No overrides matched]".to_string()
             };
             muted(ui, &note);
         });

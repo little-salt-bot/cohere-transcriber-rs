@@ -190,6 +190,8 @@ pub struct Overlay {
     settings_stamp: Option<std::time::SystemTime>,
     /// Whether a background thread has been asked to load the model.
     warming: bool,
+    /// Answers from the warmup thread. `Some` while that thread runs.
+    warm_rx: Option<Receiver<Result<(), String>>>,
 }
 
 impl Overlay {
@@ -245,6 +247,7 @@ impl Overlay {
             last_beat: Instant::now(),
             settings_stamp: stamp(&settings_path()),
             warming: false,
+            warm_rx: None,
         }
     }
 
@@ -357,6 +360,12 @@ impl Overlay {
             }
         }
         self.state = self.session.state();
+        // The warmup is not a session state, but the HUD should say why a start
+        // has to wait, and the tray should show the amber ring meanwhile.
+        if self.warming && self.state == SessionState::Idle && self.download.line.is_none() {
+            self.state = SessionState::LoadingModel;
+            self.detail = "Loading model...".to_string();
+        }
     }
 
     /// Start or stop dictation, unless the graphs are still arriving. A second
@@ -607,17 +616,50 @@ impl Overlay {
             return;
         }
         self.warming = true;
-        std::thread::Builder::new()
+        let (sender, receiver) = channel();
+        self.warm_rx = Some(receiver);
+        let spawned = std::thread::Builder::new()
             .name("transcriber-warmup".to_string())
-            .spawn(|| {
+            .spawn(move || {
                 // A failure is reported by the first transcription, where there is
                 // a window to show it in.
-                if cohere_transcriber_rs::asr::warm().is_ok() {
+                let outcome =
+                    cohere_transcriber_rs::asr::warm().map_err(|error| format!("{error:#}"));
+                if outcome.is_ok() {
                     #[cfg(feature = "tray")]
                     tray::trace_app("model: loaded in the background");
                 }
-            })
-            .ok();
+                let _ = sender.send(outcome);
+            });
+        if spawned.is_err() {
+            self.warming = false;
+            self.warm_rx = None;
+        }
+    }
+
+    /// Stop reporting the warmup once its thread answers. A failure is left for
+    /// the first transcription to report, where a window can show it.
+    fn poll_warm(&mut self) {
+        let Some(receiver) = &self.warm_rx else {
+            return;
+        };
+        let finished = match receiver.try_recv() {
+            Ok(outcome) => {
+                if let Err(error) = outcome {
+                    eprintln!("warning: model warmup failed: {error}");
+                }
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+        };
+        if finished {
+            self.warming = false;
+            self.warm_rx = None;
+            if self.detail == "Loading model..." {
+                self.detail = "Ready".to_string();
+            }
+        }
     }
 }
 
@@ -637,6 +679,7 @@ impl eframe::App for Overlay {
         tray::wake_on_event(ctx.clone());
 
         self.download.poll();
+        self.poll_warm();
         // The gate hint is only true while the fetch is running.
         if !self.download.busy() && self.detail == "Waiting for the model download" {
             self.detail = "Ready".to_string();
@@ -645,6 +688,10 @@ impl eframe::App for Overlay {
         self.maybe_reload_settings(ctx);
         self.handle_ipc();
         self.handle_hotkeys();
+        // AppKit allows a status item on the main thread only, so on macOS the
+        // tray lives here and this advances it once per frame.
+        #[cfg(feature = "tray")]
+        tray::pump();
         self.handle_tray();
         self.pump_session();
 
@@ -863,7 +910,7 @@ impl Overlay {
                     self.session.cancel();
                 }
                 if ui
-                    .small_button(toggle_label(self.state))
+                    .small_button(toggle_label(self.session.state()))
                     .on_hover_text("Start / stop dictation")
                     .clicked()
                 {

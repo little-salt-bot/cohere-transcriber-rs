@@ -105,6 +105,13 @@ enum Command {
     /// Download the model graphs and report what is present. Run this once after
     /// installing; `transcribe` also does it on demand.
     Models,
+    /// (macOS) Write a `Cohere Transcriber.app` bundle into a directory, holding
+    /// this executable and an Info.plist that hides the Dock icon.
+    #[cfg(target_os = "macos")]
+    Bundle {
+        /// Directory that will hold the new `.app` bundle.
+        dir: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -403,6 +410,16 @@ fn main() -> Result<()> {
             let dir = cohere_transcriber_rs::models::model_dir();
             cohere_transcriber_rs::models::ensure(&dir, true)?;
             print!("{}", cohere_transcriber_rs::models::report(&dir)?);
+        }
+        #[cfg(target_os = "macos")]
+        Some(Command::Bundle { dir }) => {
+            let app = dir.join(cohere_transcriber_rs::bundle::APP_BUNDLE);
+            cohere_transcriber_rs::bundle::write_app_bundle(
+                &std::env::current_exe()?,
+                &app,
+                env!("CARGO_PKG_VERSION"),
+            )?;
+            println!("{}", app.display());
         }
     }
     Ok(())

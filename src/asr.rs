@@ -71,7 +71,22 @@ pub fn transcribe_samples(audio: &[f32], settings: &Settings) -> Result<String> 
     if audio.is_empty() {
         bail!("no samples to transcribe");
     }
-    Transcriber::new(settings)?.transcribe(audio)
+    let cuts = crate::batch::plan_cuts(audio, crate::batch::CHUNK_SECONDS);
+    let mut model = Transcriber::new(settings)?;
+    if cuts.len() <= 1 {
+        return model.transcribe(audio);
+    }
+    // A long recording is cut into 30 s windows. The model was trained on 30 s
+    // clips, and one long encoder pass both mishears it and runs out of memory.
+    let mut parts: Vec<String> = Vec::with_capacity(cuts.len());
+    for (start, end) in cuts {
+        let text = model.transcribe(&audio[start..end])?;
+        let text = text.trim();
+        if !text.is_empty() {
+            parts.push(text.to_string());
+        }
+    }
+    Ok(parts.join(" "))
 }
 
 /// Open the graphs in the background, so the first dictation does not wait.
@@ -126,6 +141,16 @@ impl Transcriber {
 /// the download finishes, gets another try instead of a permanent error.
 fn engine() -> Result<&'static Mutex<Engine>> {
     static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
+    if let Some(engine) = ENGINE.get() {
+        return Ok(engine);
+    }
+    // Serialise the load. The startup warmup and a dictation that stops first
+    // would otherwise both load the same three graphs, and the second load makes
+    // the first transcription wait twice.
+    static LOAD: Mutex<()> = Mutex::new(());
+    let _guard = LOAD
+        .lock()
+        .map_err(|_| anyhow!("the model loader was poisoned by an earlier panic"))?;
     if let Some(engine) = ENGINE.get() {
         return Ok(engine);
     }

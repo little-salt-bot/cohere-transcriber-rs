@@ -77,7 +77,8 @@ embedded.
 | Dictation session state machine: toggle records, toggle transcribes, cancel discards | done, `session.rs`. Runs the replacement rules on the transcript and reports levels for the meter |
 | Settings GUI, five tabs matching `settings_dialog.py` plus a Files tab | done, eframe/egui behind the `gui` feature. Actions that need an unbuilt subsystem render disabled with a note instead of doing nothing |
 | Floating overlay: states, 16-bar meter, transcript, override and AI badges, drag to move, position remembered | done, second process, transparent and always-on-top |
-| Tray icon and menu: show, settings, permissions, quit | done, behind the `tray` feature, which is what the releases ship |
+| Tray icon and menu: show, settings, permissions, quit | done, behind the `tray` feature, which is what the releases ship. On macOS it is a menu-bar status item and the app has no Dock icon |
+| macOS app bundle: `Cohere Transcriber.app` with `LSUIElement`, plus an **Add to Applications** button in Settings | done, `bundle.rs`; `transcriber bundle <dir>` builds the same bundle |
 | Whole-file transcription: WAV in, text file out, 30 s chunks cut on quiet points, progress and cancel | done, Files tab, `batch.rs` |
 | Text injection, keystrokes or clipboard paste, chosen by `auto` on length/unicode/newlines | done, `enigo` + `arboard` behind the `inject` feature. Clipboard is restored 250 ms after the paste |
 | Global hotkeys, rebound from the settings dialog | done, `global-hotkey`, in-process like the Python app |
@@ -96,6 +97,10 @@ embedded.
   `PLAN.md`, "The Linux floor", for what would be needed to lower it.
 - macOS: 13.4 (Ventura) or newer. The prebuilt ONNX Runtime is compiled for that
   deployment target, and the CI sets `MACOSX_DEPLOYMENT_TARGET=13.4` to match.
+  The release is `transcriber-macos-arm64.zip`, holding `Cohere Transcriber.app`.
+  Unzip it, drag the app to Applications, or open Settings and click **Add to
+  Applications**. The app runs in the menu bar only: no Dock icon.
+  `./target/release/transcriber bundle <dir>` builds the same bundle locally.
 - Windows: 10 version 1903 or newer. The released `transcriber.exe` is a **windowed**
   program: double-clicking it opens the overlay and a tray icon, and no console. It
   therefore has no terminal output, so the subcommands in the block above are Linux
@@ -182,7 +187,8 @@ no terminal.
 - **Long recordings are chunked.** The model reads about 30 s at a time, so the file
   is cut into 30 s pieces. Each cut lands on the quietest 100 ms within 2 s of the
   boundary, which stops a word being sliced in half at a fixed grid line. The pieces
-  are joined with a space, so the text reads as one transcript.
+  are joined with a space, so the text reads as one transcript. Dictation uses the
+  same chunker, so a long dictation cannot exhaust memory in one encoder pass.
 - **Progress is per chunk**, `Chunk 4 of 29 · 13%`, and Cancel stops after the chunk in
   flight. A cancelled run writes nothing.
 - **The model loads once** for the whole file, not per chunk.

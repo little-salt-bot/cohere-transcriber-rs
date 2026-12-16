@@ -397,23 +397,46 @@ pub fn tooltip(detail: &str, state: SessionState) -> String {
 use tray_icon::menu::{MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon};
 
-/// Start the tray on its own thread and return at once.
-///
-/// The thread owns the icon and the menu for the life of the process. It exits when
-/// it receives [`TrayCommand::Shutdown`], when the command channel closes, or when
-/// the platform refuses to create the icon — in the last case it reports the reason
-/// on `event_tx` as a `Quit`-free failure the caller can log.
-///
-/// Returns the error if the OS refuses to start a thread at all.
+/// Start the tray. Linux and Windows own a dedicated thread; AppKit allows a
+/// status item on the main thread only, so macOS keeps the tray in a
+/// thread-local and [`pump`] advances it from the overlay's frame loop.
 pub fn spawn(
     commands: Receiver<TrayCommand>,
     events: Sender<TrayEvent>,
     on_error: impl Fn(String) + Send + 'static,
 ) -> std::io::Result<()> {
-    std::thread::Builder::new()
-        .name("tray".to_string())
-        .spawn(move || run(commands, events, on_error))
-        .map(|_| ())
+    #[cfg(target_os = "macos")]
+    {
+        let state = TrayState::new(commands, events, &on_error);
+        MAIN_TRAY.with(|cell| {
+            *cell.borrow_mut() = state;
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::thread::Builder::new()
+            .name("tray".to_string())
+            .spawn(move || run(commands, events, on_error))
+            .map(|_| ())
+    }
+}
+
+/// Advance the macOS status item. Linux and Windows run the tray on its own
+/// thread, so this does nothing there.
+pub fn pump() {
+    #[cfg(target_os = "macos")]
+    MAIN_TRAY.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.step();
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static MAIN_TRAY: std::cell::RefCell<Option<TrayState>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Everything the menu needs to keep hold of so labels can change later.
@@ -483,87 +506,111 @@ fn quit_now(tray: &TrayIcon) -> ! {
     std::process::exit(0)
 }
 
-fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: impl Fn(String)) {
-    // GTK owns the AppIndicator, so it has to be initialised on this thread before
-    // any tray call. Every later GTK touch stays on this thread too.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if gtk::init().is_err() {
-        on_error("could not start GTK for the tray (no display?)".to_string());
-        return;
+/// Owns the icon, the menu, and everything the menu shows. One `step` is one
+/// pass of the loop: drain commands and clicks, repaint what changed, pump the
+/// platform.
+struct TrayState {
+    tray: TrayIcon,
+    handles: MenuHandles,
+    commands: Receiver<TrayCommand>,
+    events: Sender<TrayEvent>,
+    menu_events: &'static tray_icon::menu::MenuEventReceiver,
+    state: SessionState,
+    detail: String,
+    overlay_visible: bool,
+    toggle_hint: String,
+    overlay_hint: String,
+    pulse_on: bool,
+    last_pulse: std::time::Instant,
+    /// Every value already pushed to the platform. A quiet tick must touch nothing.
+    drawn: Option<(SessionState, bool, String, String, String, String)>,
+}
+
+impl TrayState {
+    fn new(
+        commands: Receiver<TrayCommand>,
+        events: Sender<TrayEvent>,
+        on_error: &impl Fn(String),
+    ) -> Option<Self> {
+        let handles = MenuHandles {
+            status: MenuItem::with_id(STATUS_ID, "Status: Idle", false, None),
+            toggle: MenuItem::with_id(TOGGLE_ID, toggle_label(false, ""), true, None),
+            overlay: MenuItem::with_id(OVERLAY_ID, overlay_label(true, ""), true, None),
+            settings: MenuItem::with_id(SETTINGS_ID, "Settings && Text Overrides...", true, None),
+            permissions: MenuItem::with_id(PERMISSIONS_ID, "Check Permissions...", true, None),
+            quit: MenuItem::with_id(QUIT_ID, "Quit", true, None),
+        };
+        trace("tray: started, ids registered");
+
+        let menu = build_menu(&handles);
+        let icon = match Icon::from_rgba(render_icon(SessionState::Idle, true), SIZE, SIZE) {
+            Ok(icon) => icon,
+            Err(error) => {
+                on_error(format!("could not build the tray icon: {error}"));
+                return None;
+            }
+        };
+
+        let tray = match TrayIcon::builder()
+            .with_icon(icon)
+            .with_tooltip(tooltip("", SessionState::Idle))
+            .with_menu(Box::new(menu))
+            .build()
+        {
+            Ok(tray) => tray,
+            Err(error) => {
+                on_error(format!("could not create the tray icon: {error}"));
+                return None;
+            }
+        };
+
+        Some(Self {
+            tray,
+            handles,
+            commands,
+            events,
+            menu_events: MenuEvent::receiver(),
+            state: SessionState::Idle,
+            detail: String::new(),
+            overlay_visible: true,
+            toggle_hint: String::new(),
+            overlay_hint: String::new(),
+            pulse_on: true,
+            last_pulse: std::time::Instant::now(),
+            drawn: None,
+        })
     }
 
-    let handles = MenuHandles {
-        status: MenuItem::with_id(STATUS_ID, "Status: Idle", false, None),
-        toggle: MenuItem::with_id(TOGGLE_ID, toggle_label(false, ""), true, None),
-        overlay: MenuItem::with_id(OVERLAY_ID, overlay_label(true, ""), true, None),
-        settings: MenuItem::with_id(SETTINGS_ID, "Settings && Text Overrides...", true, None),
-        permissions: MenuItem::with_id(PERMISSIONS_ID, "Check Permissions...", true, None),
-        quit: MenuItem::with_id(QUIT_ID, "Quit", true, None),
-    };
-    trace("tray: started, ids registered");
-
-    let menu = build_menu(&handles);
-    let icon = match Icon::from_rgba(render_icon(SessionState::Idle, true), SIZE, SIZE) {
-        Ok(icon) => icon,
-        Err(error) => {
-            on_error(format!("could not build the tray icon: {error}"));
-            return;
-        }
-    };
-
-    let tray = match TrayIcon::builder()
-        .with_icon(icon)
-        .with_tooltip(tooltip("", SessionState::Idle))
-        .with_menu(Box::new(menu))
-        .build()
-    {
-        Ok(tray) => tray,
-        Err(error) => {
-            on_error(format!("could not create the tray icon: {error}"));
-            return;
-        }
-    };
-
-    let mut state = SessionState::Idle;
-    let mut detail = String::new();
-    let mut overlay_visible = true;
-    let mut toggle_hint = String::new();
-    let mut overlay_hint = String::new();
-    let mut pulse_on = true;
-    let mut last_pulse = std::time::Instant::now();
-    // Every value already pushed to the platform. A quiet tick must touch nothing.
-    let mut drawn: Option<(SessionState, bool, String, String, String, String)> = None;
-    let menu_events = MenuEvent::receiver();
-
-    loop {
+    /// Returns false once shutdown was requested.
+    fn step(&mut self) -> bool {
         let mut stop = false;
-        while let Ok(command) = commands.try_recv() {
+        while let Ok(command) = self.commands.try_recv() {
             match command {
                 TrayCommand::Shutdown => stop = true,
                 TrayCommand::State {
                     state: next,
                     detail: next_detail,
                 } => {
-                    state = next;
-                    detail = next_detail;
+                    self.state = next;
+                    self.detail = next_detail;
                 }
-                TrayCommand::OverlayVisible(visible) => overlay_visible = visible,
+                TrayCommand::OverlayVisible(visible) => self.overlay_visible = visible,
                 TrayCommand::Shortcuts {
                     enabled,
                     toggle,
                     overlay,
                 } => {
-                    toggle_hint = if enabled { toggle } else { String::new() };
-                    overlay_hint = if enabled { overlay } else { String::new() };
+                    self.toggle_hint = if enabled { toggle } else { String::new() };
+                    self.overlay_hint = if enabled { overlay } else { String::new() };
                 }
             }
         }
         if stop {
-            break;
+            return false;
         }
 
         // Menu clicks.
-        while let Ok(event) = menu_events.try_recv() {
+        while let Ok(event) = self.menu_events.try_recv() {
             // `MenuId` wraps a string on Linux and a number on Windows; the log and the
             // match both want text, so normalise once.
             let id = event.id.0.to_string();
@@ -574,13 +621,13 @@ fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: imp
                 PERMISSIONS_ID => Some(TrayEvent::Permissions),
                 // Quit runs here, never in the window: closing the app must not
                 // depend on a window that may not be repainting.
-                QUIT_ID => quit_now(&tray),
+                QUIT_ID => quit_now(&self.tray),
                 // The status row is disabled, so it cannot be picked.
                 _ => None,
             };
             trace(&format!("menu: clicked id={id:?} -> {picked:?}"));
             if let Some(picked) = picked {
-                let _ = events.send(picked);
+                let _ = self.events.send(picked);
                 // The window may be idle and not looking at its channel. Wake it so
                 // the click acts now rather than at some later repaint.
                 wake_ui();
@@ -590,14 +637,14 @@ fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: imp
 
         // Pulse while listening: one flip every 550 ms, as the Qt app does. The
         // repaint below is what notices that `pulse_on` moved.
-        if state.is_listening() {
-            if last_pulse.elapsed() >= std::time::Duration::from_millis(550) {
-                pulse_on = !pulse_on;
-                last_pulse = std::time::Instant::now();
+        if self.state.is_listening() {
+            if self.last_pulse.elapsed() >= std::time::Duration::from_millis(550) {
+                self.pulse_on = !self.pulse_on;
+                self.last_pulse = std::time::Instant::now();
             }
         } else {
             // Reset so the next listening session starts on the bright frame.
-            pulse_on = true;
+            self.pulse_on = true;
         }
 
         // Repaint the icon, the header, the tooltip and the two verbs, but only
@@ -605,45 +652,65 @@ fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: imp
         // round trip on Windows, and repeating it 33 times a second made Explorer
         // accumulate duplicate icons in the notification area.
         let wanted = (
-            state,
-            pulse_on,
-            status_label(&detail, state),
-            toggle_label(state.is_listening(), &toggle_hint),
-            overlay_label(overlay_visible, &overlay_hint),
-            tooltip(&detail, state),
+            self.state,
+            self.pulse_on,
+            status_label(&self.detail, self.state),
+            toggle_label(self.state.is_listening(), &self.toggle_hint),
+            overlay_label(self.overlay_visible, &self.overlay_hint),
+            tooltip(&self.detail, self.state),
         );
-        if drawn.as_ref() != Some(&wanted) {
+        if self.drawn.as_ref() != Some(&wanted) {
             let (_, _, status_text, toggle_text, overlay_text, tip) = &wanted;
-            if let Ok(icon) = Icon::from_rgba(render_icon(state, pulse_on), SIZE, SIZE) {
-                let _ = tray.set_icon(Some(icon));
+            if let Ok(icon) = Icon::from_rgba(render_icon(self.state, self.pulse_on), SIZE, SIZE) {
+                let _ = self.tray.set_icon(Some(icon));
             }
-            handles.status.set_text(status_text);
-            handles.toggle.set_text(toggle_text);
-            handles.overlay.set_text(overlay_text);
+            self.handles.status.set_text(status_text);
+            self.handles.toggle.set_text(toggle_text);
+            self.handles.overlay.set_text(overlay_text);
             #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-            let _ = tray.set_tooltip(Some(tip));
+            let _ = self.tray.set_tooltip(Some(tip));
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             let _ = tip;
-            drawn = Some(wanted);
+            self.drawn = Some(wanted);
         }
 
-        // Pump the platform event loop. GTK dispatches AppIndicator and menu
-        // clicks on Linux; Windows needs its own pump, because the tray's menu is
-        // a Win32 menu on a hidden window owned by this thread.
+        // GTK dispatches AppIndicator and menu clicks on Linux; Windows needs its
+        // own pump, because the tray's menu is a Win32 menu on a hidden window owned
+        // by this thread. macOS delivers both through the main run loop.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         while gtk::events_pending() {
             gtk::main_iteration_do(false);
         }
         #[cfg(target_os = "windows")]
         pump_windows_messages();
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        true
     }
 
-    // Take the icon down before dropping it: a visible icon whose window is about
-    // to disappear is what Windows leaves behind as a ghost until Explorer
-    // re-reads its cache.
-    let _ = tray.set_visible(false);
-    drop(tray);
+    /// Take the icon down before dropping it: a visible icon whose window is about
+    /// to disappear is what Windows leaves behind as a ghost until Explorer re-reads
+    /// its cache.
+    fn shutdown(self) {
+        let _ = self.tray.set_visible(false);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(commands: Receiver<TrayCommand>, events: Sender<TrayEvent>, on_error: impl Fn(String)) {
+    // GTK owns the AppIndicator, so it has to be initialised on this thread before
+    // any tray call. Every later GTK touch stays on this thread too.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if gtk::init().is_err() {
+        on_error("could not start GTK for the tray (no display?)".to_string());
+        return;
+    }
+
+    let Some(mut state) = TrayState::new(commands, events, &on_error) else {
+        return;
+    };
+    while state.step() {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    state.shutdown();
 }
 
 // ---------------------------------------------------------------------------

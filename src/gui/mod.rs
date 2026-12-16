@@ -38,9 +38,27 @@ fn require_display() -> Result<(), eframe::Error> {
     Ok(())
 }
 
+/// Keep the app in the menu bar only. macOS reads LSUIElement from a bundle's
+/// Info.plist; a loose binary has no plist, so set the same policy on the
+/// running NSApplication. Call on the main thread before a window opens.
+#[cfg(target_os = "macos")]
+fn hide_dock_icon() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hide_dock_icon() {}
+
 /// Open the floating overlay and block until it closes.
 pub fn run_overlay() -> eframe::Result<()> {
     require_display()?;
+    hide_dock_icon();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([460.0, 104.0])
@@ -65,6 +83,7 @@ pub fn run_overlay() -> eframe::Result<()> {
 /// Open the settings window and block until it closes.
 pub fn run_settings(tab: settings_window::Tab) -> eframe::Result<()> {
     require_display()?;
+    hide_dock_icon();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([900.0, 640.0])

@@ -143,15 +143,30 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             echo "asset=transcriber-Windows-x86_64.zip" >> "$GITHUB_OUTPUT"
           elif [ "$RUNNER_OS" = "macOS" ]; then
-            echo "path=target/release/transcriber" >> "$GITHUB_OUTPUT"
-            echo "asset=transcriber-macos-arm64" >> "$GITHUB_OUTPUT"
+            echo "asset=transcriber-macos-arm64.zip" >> "$GITHUB_OUTPUT"
           else
             echo "path=target/release/transcriber" >> "$GITHUB_OUTPUT"
             echo "asset=transcriber-linux-x86_64" >> "$GITHUB_OUTPUT"
           fi
 
+      # Ship a real .app bundle, not a bare binary: Finder and Spotlight can
+      # open a bundle, and LSUIElement keeps the app in the menu bar with no
+      # Dock icon. Check the plist and start the bundled executable.
+      - name: Bundle macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ./target/release/transcriber bundle dist-macos
+          app="dist-macos/Cohere Transcriber.app"
+          plutil -lint "$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist")" = "true"
+          "$app/Contents/MacOS/transcriber" --version
+          "$app/Contents/MacOS/transcriber" show > /dev/null
+          ditto -c -k --keepParent "$app" "${{ steps.bin.outputs.asset }}"
+          unzip -l "${{ steps.bin.outputs.asset }}"
+
       - name: Rename for release
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         shell: bash
         run: cp "${{ steps.bin.outputs.path }}" "${{ steps.bin.outputs.asset }}"
 
