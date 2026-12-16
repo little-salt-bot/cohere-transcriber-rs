@@ -190,6 +190,8 @@ pub struct Overlay {
     settings_stamp: Option<std::time::SystemTime>,
     /// Whether a background thread has been asked to load the model.
     warming: bool,
+    /// Set once the warmup thread has answered, so it runs once per launch.
+    warmed: bool,
     /// Answers from the warmup thread. `Some` while that thread runs.
     warm_rx: Option<Receiver<Result<(), String>>>,
 }
@@ -247,6 +249,7 @@ impl Overlay {
             last_beat: Instant::now(),
             settings_stamp: stamp(&settings_path()),
             warming: false,
+            warmed: false,
             warm_rx: None,
         }
     }
@@ -612,7 +615,7 @@ impl Overlay {
     /// Waits for an in-progress download: two threads writing the same graphs
     /// would fight over the files.
     fn warm_model(&mut self) {
-        if self.warming || self.download.busy() {
+        if self.warming || self.warmed || self.download.busy() {
             return;
         }
         self.warming = true;
@@ -633,6 +636,7 @@ impl Overlay {
             });
         if spawned.is_err() {
             self.warming = false;
+            self.warmed = true;
             self.warm_rx = None;
         }
     }
@@ -655,6 +659,7 @@ impl Overlay {
         };
         if finished {
             self.warming = false;
+            self.warmed = true;
             self.warm_rx = None;
             if self.detail == "Loading model..." {
                 self.detail = "Ready".to_string();
