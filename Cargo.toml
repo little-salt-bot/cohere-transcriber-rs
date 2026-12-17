@@ -1,6 +1,6 @@
 [package]
 name = "cohere-transcriber-rs"
-version = "0.9.10"
+version = "0.9.11"
 edition = "2021"
 license = "MIT"
 description = "Cohere Transcribe desktop dictation in Rust: push-to-talk, on-device inference, text replacement, cross-platform binaries"

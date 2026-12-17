@@ -168,10 +168,17 @@ impl TextInjector {
         } else {
             Key::Control
         };
+        // On macOS `Key::Unicode` asks the Text Input Source API for the
+        // current layout, which must run on the main queue; enigo calls it
+        // from this worker thread and the process dies with SIGTRAP. Keycode 9
+        // is the V key on every ANSI and ISO layout, so no lookup is needed.
+        let v = if cfg!(target_os = "macos") {
+            Key::Other(9)
+        } else {
+            Key::Unicode('v')
+        };
         enigo.key(modifier, Direction::Press).map_err(enigo_error)?;
-        enigo
-            .key(Key::Unicode('v'), Direction::Click)
-            .map_err(enigo_error)?;
+        enigo.key(v, Direction::Click).map_err(enigo_error)?;
         enigo
             .key(modifier, Direction::Release)
             .map_err(enigo_error)?;
