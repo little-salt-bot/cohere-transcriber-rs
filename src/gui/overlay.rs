@@ -341,6 +341,10 @@ impl Overlay {
 
     /// Fold everything the session reported since the last frame into the HUD.
     fn pump_session(&mut self) {
+        // Levels arrive once per audio block, far faster than the frame rate. Push
+        // only the newest one per frame, or several bars jump at once and the meter
+        // reads as a choppy flicker instead of a waveform.
+        let mut newest_level: Option<f32> = None;
         for event in self.session.poll() {
             match event {
                 SessionEvent::State(state, detail) => {
@@ -357,7 +361,7 @@ impl Overlay {
                         None
                     };
                 }
-                SessionEvent::Level(level) => self.waveform.push_level(level),
+                SessionEvent::Level(level) => newest_level = Some(level),
                 SessionEvent::Transcript {
                     text,
                     overrides,
@@ -371,6 +375,9 @@ impl Overlay {
                     self.listening_since = None;
                 }
             }
+        }
+        if let Some(level) = newest_level {
+            self.waveform.push_level(level);
         }
         self.state = self.session.state();
         // The warmup is not a session state, but the HUD should say why a start
@@ -756,7 +763,9 @@ impl eframe::App for Overlay {
 
         // While listening the meter needs steady frames; the clock needs one a second.
         if self.state.is_listening() {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            // 60 fps for the bar meter. It only runs during a dictation, and the
+            // 100 ms tick below made the bars step in visible jumps.
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
         let timeout = self.settings.overlay_text_timeout_s;
         if timeout > 0.0 {
