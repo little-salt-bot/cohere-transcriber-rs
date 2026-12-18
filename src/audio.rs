@@ -13,8 +13,10 @@
 use anyhow::{bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What the model expects. `wav::SAMPLE_RATE` is the same number.
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
@@ -201,17 +203,21 @@ fn run_worker(
     commands: Receiver<Command>,
 ) {
     // The stream lives here and nowhere else, because it cannot cross threads.
-    let mut capture: Option<cpal::Stream> = None;
+    // A dead stream is kept beside its error flag so the worker can drop it.
+    let mut capture: Option<(cpal::Stream, Arc<AtomicBool>)> = None;
 
-    while let Ok(command) = commands.recv() {
-        match command {
-            Command::Start { device_name } => {
+    loop {
+        // A stream that died (mic unplugged, device gone) reports an error every
+        // ~150 ms from the audio callback. Check the flag on every tick and on no
+        // command, so a dead stream is dropped once instead of erroring forever.
+        match commands.recv_timeout(Duration::from_millis(200)) {
+            Ok(Command::Start { device_name }) => {
                 if let Ok(mut samples) = buffer.lock() {
                     samples.clear();
                 }
                 match open_stream(&device_name, Arc::clone(&buffer), events.clone()) {
-                    Ok(built) => match built.play() {
-                        Ok(()) => capture = Some(built),
+                    Ok((built, failed)) => match built.play() {
+                        Ok(()) => capture = Some((built, failed)),
                         Err(error) => {
                             let _ = events.send(AudioEvent::Error(format!(
                                 "could not start the microphone stream: {error}"
@@ -225,24 +231,35 @@ fn run_worker(
                     }
                 }
             }
-            Command::Stop => {
+            Ok(Command::Stop) => {
                 // Dropping the stream stops capture.
                 capture = None;
             }
-            Command::Shutdown => {
+            Ok(Command::Shutdown) => {
                 capture = None;
                 return;
             }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if capture
+            .as_ref()
+            .is_some_and(|(_, failed)| failed.load(Ordering::SeqCst))
+        {
+            capture = None;
         }
     }
 }
 
 /// Build a stream already normalised to 16 kHz mono float.
+///
+/// The returned flag is set by the first stream error. The callback only reports
+/// that once; the worker watches the flag and drops the stream.
 fn open_stream(
     device_name: &str,
     buffer: Arc<Mutex<Vec<f32>>>,
     events: Sender<AudioEvent>,
-) -> Result<cpal::Stream> {
+) -> Result<(cpal::Stream, Arc<AtomicBool>)> {
     let host = cpal::default_host();
     let device = find_device(&host, device_name)?;
     let (config, format, native_rate, channels) = pick_config(&device)?;
@@ -252,11 +269,17 @@ fn open_stream(
     );
 
     let error_events = events.clone();
+    let failed = Arc::new(AtomicBool::new(false));
+    let error_flag = Arc::clone(&failed);
     let on_error = move |error: cpal::StreamError| {
-        crate::diag::note("audio", format!("stream error: {error}"));
-        let _ = error_events.send(AudioEvent::Error(format!(
-            "microphone stream error: {error}"
-        )));
+        // Report the first error only. The audio callback keeps firing while the
+        // stream is alive; the worker drops the stream once it sees this flag.
+        if !error_flag.swap(true, Ordering::SeqCst) {
+            crate::diag::note("audio", format!("stream error: {error}"));
+            let _ = error_events.send(AudioEvent::Error(format!(
+                "microphone stream error: {error}"
+            )));
+        }
     };
 
     // One closure per sample format, because cpal hands out a concrete slice type.
@@ -297,7 +320,7 @@ fn open_stream(
         Ok(stream)
     };
 
-    make(format)
+    make(format).map(|stream| (stream, failed))
 }
 
 /// Take channel 0, normalise, resample if needed, then buffer and report level.

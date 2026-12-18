@@ -180,6 +180,13 @@ pub struct Overlay {
     /// Whether the overlay window is currently mapped. Only the tray and the
     /// `overlay` control command can change this.
     window_visible: bool,
+    /// Viewport commands last sent to the platform. `send_viewport_cmd` calls
+    /// `request_repaint`, so sending one every frame turns the loop into a
+    /// continuous 120 fps redraw that never goes idle.
+    sent_visible: Option<bool>,
+    sent_passthrough: Option<bool>,
+    /// Last `OverlayVisible` value pushed to the tray, so a frame only sends a change.
+    tray_overlay_sent: Option<bool>,
     overlay_hint: String,
     toggle_hint: String,
     /// Last time a frame logged that the loop is running, so a silent stall shows
@@ -244,6 +251,9 @@ impl Overlay {
             tray_events,
             tray_state: None,
             window_visible: true,
+            sent_visible: None,
+            sent_passthrough: None,
+            tray_overlay_sent: None,
             overlay_hint: String::new(),
             toggle_hint: String::new(),
             last_beat: Instant::now(),
@@ -505,7 +515,10 @@ impl Overlay {
             });
         }
 
-        let _ = cmd.send(tray::TrayCommand::OverlayVisible(self.window_visible));
+        if self.tray_overlay_sent != Some(self.window_visible) {
+            let _ = cmd.send(tray::TrayCommand::OverlayVisible(self.window_visible));
+            self.tray_overlay_sent = Some(self.window_visible);
+        }
     }
 
     /// Hide or show the overlay. Only reachable when a tray exists, because the tray
@@ -728,10 +741,15 @@ impl eframe::App for Overlay {
         // the app stayed alive but deaf, the tray could not wake it, and there was
         // no way back. The window is undecorated, transparent and kept out of the
         // taskbar, so an unpainted window looks exactly like a hidden one.
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
-            !self.window_visible,
-        ));
+        if self.sent_visible != Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            self.sent_visible = Some(true);
+        }
+        let passthrough = !self.window_visible;
+        if self.sent_passthrough != Some(passthrough) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(passthrough));
+            self.sent_passthrough = Some(passthrough);
+        }
 
         // Tell the tray what to show. Cheap when nothing changed.
         self.sync_tray();
